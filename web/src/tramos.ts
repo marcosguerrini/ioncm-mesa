@@ -38,7 +38,49 @@ export function huecos(t: Tramo[], dur: number): Tramo[] {
   return out;
 }
 
-export const palabraQueda = (t: Tramo[], w: Palabra) => t.some(([a, b]) => a <= (w.start + w.end) / 2 && (w.start + w.end) / 2 <= b);
+const adentro = (t: Tramo[], x: number) => t.some(([a, b]) => a <= x && x <= b);
+const HOLGURA = 0.2; // los tiempos de cada palabra pueden correrse esto respecto de su sonido
+
+/** ¿La palabra se oye en la versión radio? Por su mitad, salvo que un borde caiga cerca: ahí manda el sonido de la onda
+ *  (los tiempos de la transcripción pueden correrse y tachar una palabra que se oye entera). */
+export function palabraQueda(t: Tramo[], w: Palabra, picos?: number[]) {
+  const [a, b] = [w.start - HOLGURA, w.end + HOLGURA];
+  if (picos?.length && t.some(([x, y]) => (a < x && x < b) || (a < y && y < b))) {
+    let si = 0, no = 0;
+    for (let i = Math.max(0, Math.floor(a * POR_SEGUNDO)); i < Math.min(picos.length, Math.ceil(b * POR_SEGUNDO)); i++)
+      if (adentro(t, i / POR_SEGUNDO)) si += picos[i]; else no += picos[i];
+    if (si + no > 20) return si >= no;
+  }
+  return adentro(t, (w.start + w.end) / 2);
+}
+
+/** Lo que cuenta como voz: un sexto del pico típico del video (el percentil 90 de la onda). */
+export const umbralVoz = (picos: number[]) => ([...picos].sort((x, y) => x - y)[Math.floor(picos.length * 0.9)] ?? 0) / 6;
+
+/** ¿Un borde en x corta voz? Solo si suena de los dos lados (30 ms): justo al empezar o al apagarse una palabra no corta nada. */
+export function hayVoz(picos: number[], x: number, umbral: number) {
+  const i = Math.round(x * POR_SEGUNDO), suena = (p: number) => p > umbral;
+  return picos.slice(Math.max(0, i - 3), i).some(suena) && picos.slice(i + 1, i + 4).some(suena);
+}
+
+/** Desde x hacia `dir` (±1), el primer silencio de al menos 50 ms, con un respiro de 30 ms; hasta 1,5 s. Sin silencio
+ *  en ese trecho (habla corrida), undefined: mejor no mover el borde que dejarlo en medio de otra palabra. */
+export function hastaSilencio(picos: number[], x: number, dir: 1 | -1, umbral: number) {
+  let i = Math.round(x * POR_SEGUNDO), quietos = 0;
+  for (let n = 0; n < 1.5 * POR_SEGUNDO && i >= 0 && i < picos.length; n++, i += dir) {
+    if (picos[i] > umbral) quietos = 0;
+    else if (++quietos >= 5) return r3(Math.max(0, (i - dir * 4) / POR_SEGUNDO + dir * 0.03)); // desde el primer cuadro quieto
+  }
+  return i < 0 || i >= picos.length ? r3(Math.max(0, Math.min(picos.length, i) / POR_SEGUNDO)) : undefined; // el borde del video es silencio
+}
+
+/** Desde un borde en silencio, pasa por encima del próximo sonido hacia `dir` (hasta 1 s) y se queda en el silencio que
+ *  sigue: así se suma o se saca una palabra entera por su sonido, no por los tiempos del texto. */
+export function pasarVoz(picos: number[], x: number, dir: 1 | -1, umbral: number) {
+  let i = Math.round(x * POR_SEGUNDO);
+  for (let n = 0; n < POR_SEGUNDO && i >= 0 && i < picos.length && picos[i] <= umbral; n++) i += dir;
+  return picos[i] > umbral ? hastaSilencio(picos, i / POR_SEGUNDO, dir, umbral) : undefined;
+}
 
 /** El tramo que ocupa la palabra i, con hasta 0,25 s de la pausa de cada lado (la mitad si la pausa es corta), para
  *  que sacarla y recuperarla sean exactamente lo opuesto. */

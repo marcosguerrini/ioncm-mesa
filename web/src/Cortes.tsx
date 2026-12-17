@@ -5,7 +5,7 @@ import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
 import { siguiente } from "./Pasos";
 import { Proceso, Resultado } from "./Proceso";
-import { aRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, moverBorde, palabraQueda, POR_SEGUNDO, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
+import { aRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, hastaSilencio, hayVoz, moverBorde, pasarVoz, palabraQueda, POR_SEGUNDO, umbralVoz, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
 
 type Paso = Proyecto["pasos"][number];
 type Datos = { palabras: Palabra[]; cortes: { tramos: Tramo[]; motivos: Motivo[] } | null; dur: number };
@@ -92,13 +92,18 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
 
   /** Saca o recupera la palabra i; con Mayús, todas desde la última que se tocó. Lo decide la palabra tocada. */
   const ultimaTocada = useRef<number>(undefined);
-  const tocarPalabra = (i: number, tramo: boolean) => {
-    if (!palabras) return;
+  /** Devuelve false si tocarla no cambiaría lo que se oye (los tiempos del texto no coinciden con el sonido): ahí pregunta Texto. */
+  const tocarPalabra = (i: number, tramo: boolean): boolean => {
+    if (!palabras) return true;
     const desde = tramo && ultimaTocada.current !== undefined ? Math.min(i, ultimaTocada.current) : i;
     const hasta = tramo && ultimaTocada.current !== undefined ? Math.max(i, ultimaTocada.current) : i;
     ultimaTocada.current = i;
     const [a] = rangoPalabra(palabras, desde), [, b] = rangoPalabra(palabras, hasta);
-    if (palabraQueda(tramos, palabras[i])) cortar(a, b); else cambiar(sumar(tramos, a, b));
+    const queda = palabraQueda(tramos, palabras[i], picos);
+    const nuevos = queda ? quitar(tramos, a, b) : sumar(tramos, a, b);
+    if (!tramo && nuevos.length && palabraQueda(nuevos, palabras[i], picos) === queda) return false;
+    if (queda) cortar(a, b); else cambiar(nuevos);
+    return true;
   };
   const cortar = (a: number, b: number) => cambiar(quitar(tramos, a, b), { a, b, texto: "la sacaste vos" });
 
@@ -236,15 +241,16 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
 
         {/* Derecha: propuesta de Claude, versión radio y aprobación */}
         <Lateral paso={paso} proyecto={proyecto} radioAlDia={radioAlDia} queda={queda} variaciones={valores.variaciones ?? []}
-          advertencias={advertencias} ir={(x) => { pausar(); ir(x - 1); }} falla={falla} tramos={tramos} />
+          advertencias={advertencias} ir={(x) => { pausar(); ir(x - 1); }} escuchar={(x) => { ir(Math.max(0, x - 2)); void video.current?.play(); }} falla={falla} tramos={tramos} />
       </div>
 
       {/* Abajo, de borde a borde: la onda con los tramos y la transcripción */}
       <Linea
         picos={picos} total={total} tramos={tramos} motivo={motivo} t={modo === "radio" ? undefined : t}
-        sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar} recuperar={recuperar}
+        sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar} recuperar={recuperar} mirar={modo === "radio" ? () => {} : ir /* radio.mp4 no tiene lo que se está sumando */}
       />
-      <Texto palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} />
+      <Texto palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} picos={picos}
+        mover={(b, x) => cambiar(moverBorde(tramos, b.i, b.lado, x, total))} />
     </main>
   );
 }
@@ -264,10 +270,23 @@ export function Controles({ andando, t, total, alternar, paso }: { andando: bool
   );
 }
 
-function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias, ir, falla, tramos }: {
+/** «38.00 s: «—» → «esto»» → qué pasó, dicho para quien edita. */
+function explicar(texto: string) {
+  const m = texto.match(/«(.*)» → «(.*)»$/);
+  if (!m) return texto;
+  const [, era, es] = m;
+  if (era === "—") return <>Se oye <b className="font-semibold">«{es}»</b>, que según los tiempos de la transcripción quedaba afuera (suelen correrse un poco). Si la querés ahí, está bien así; si no, mové el borde para que salga.</>;
+  if (es === "—") return <>No se oye <b className="font-semibold">«{era}»</b>: el corte se la come. Si la querés, mové el borde; si no, está bien así.</>;
+  return <>Donde iba <b className="font-semibold">«{era}»</b> se oye <b className="font-semibold">«{es}»</b>: puede ser un corte a mitad de palabra.</>;
+}
+
+function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias, ir, escuchar, falla, tramos }: {
   paso: Paso; proyecto: Proyecto; radioAlDia: boolean; queda: number; variaciones: string[]; tramos: Tramo[];
-  advertencias: { texto: string; t: number }[]; ir: (t: number) => void; falla?: string;
+  advertencias: { texto: string; t: number }[]; ir: (t: number) => void; escuchar: (t: number) => void; falla?: string;
 }) {
+  // Los avisos que ya escuchaste y diste por buenos: siguen aceptados si al armarla de nuevo vuelve el mismo aviso.
+  const [aceptadas, setAceptadas] = useState<Set<string>>(() => new Set());
+  const pendientes = advertencias.filter((a) => !aceptadas.has(a.texto));
   const proceso = proyecto.proceso?.paso === "cortes" ? proyecto.proceso : undefined;
   const corriendo = proyecto.proceso?.estado === "corriendo";
   const [error, setError] = useState<string>();
@@ -298,13 +317,28 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
             <Resultado proceso={proceso} />
             {radioAlDia ? (
               advertencias.length ? (
-                <ul className="flex flex-col gap-1">
-                  <li className="text-[14px] text-lapiz">La verificación encontró {advertencias.length === 1 ? "una palabra perdida" : `${advertencias.length} palabras perdidas`} junto a un corte:</li>
-                  {advertencias.map((a) => (
-                    <li key={a.texto}><button onClick={() => ir(a.t)} className="cifras text-left text-[13px] text-papel underline decoration-lapiz underline-offset-4 hover:text-lapiz">{a.texto}</button></li>
-                  ))}
-                  <li className="text-[13px] text-gris">Mové ese borde y armala de nuevo.</li>
-                </ul>
+                <div className="flex flex-col gap-2">
+                  <p className="text-[14px]">
+                    {pendientes.length ? <span className="text-lapiz">La verificación volvió a escuchar la versión radio y {advertencias.length === 1 ? "algo no coincide" : `${advertencias.length} cosas no coinciden`} con el texto. Escuchalo: si suena bien, dalo por bueno.</span>
+                      : <span><span className="cifras">radio.mp4</span> lista, <span className="cifras">{minutos(queda)}</span>. Revisaste {advertencias.length === 1 ? "el aviso" : "los avisos"} de la verificación.</span>}
+                  </p>
+                  <ul className="flex flex-col gap-1.5">
+                    {advertencias.map((a) => {
+                      const ok = aceptadas.has(a.texto);
+                      return (
+                        <li key={a.texto} className={`rounded-[3px] bg-cuadro p-2.5 text-[13.5px] leading-snug ${ok ? "opacity-60" : ""}`}>
+                          <button onClick={() => ir(a.t)} className="cifras mr-1.5 text-gris hover:text-papel">{reloj(a.t)}</button>
+                          {explicar(a.texto)}
+                          <span className="mt-2 flex gap-2">
+                            <button onClick={() => escuchar(a.t)} className="inline-flex items-center gap-1 rounded-[3px] border border-raya-fuerte px-2.5 py-1 text-[13px] hover:bg-cuadro-vivo"><Play size={12} />Escuchar</button>
+                            <button aria-pressed={ok} onClick={() => setAceptadas((x) => { const n = new Set(x); if (ok) n.delete(a.texto); else n.add(a.texto); return n; })}
+                              className={`rounded-[3px] px-2.5 py-1 text-[13px] ${ok ? "text-gris hover:text-papel" : "bg-papel font-semibold text-base hover:bg-white"}`}>{ok ? "✓ Está bien así · deshacer" : "Está bien así"}</button>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               ) : (
                 <p className="text-[14px]"><span className="cifras">radio.mp4</span> lista, <span className="cifras">{minutos(queda)}</span>. La verificación no encontró palabras perdidas en los cortes.
                   {variaciones.length > 0 && <span className="text-gris"> {variaciones.length} dudas de la transcripción lejos de los cortes: <span title={variaciones.join("\n")} className="cifras underline decoration-dotted underline-offset-4">ver</span>.</span>}
@@ -327,11 +361,11 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
           <p className="text-[15px]"><b className="text-lapiz">Aprobado.</b> <span className="text-gris">Si cambiás un corte, vuelve a quedar para aprobar.</span></p>
         ) : (
           <>
-            <button disabled={!radioAlDia || corriendo || advertencias.length > 0} onClick={() => { setError(undefined); api("/api/cortes/aprobar", { method: "POST" }).then(() => siguiente(proyecto, proyecto.pasos.findIndex((p) => p.id === "cortes")), (e) => setError(e.message)); }}
+            <button disabled={!radioAlDia || corriendo || pendientes.length > 0} onClick={() => { setError(undefined); api("/api/cortes/aprobar", { method: "POST" }).then(() => siguiente(proyecto, proyecto.pasos.findIndex((p) => p.id === "cortes")), (e) => setError(e.message)); }}
               className="rounded-[3px] bg-papel px-4 py-2.5 text-[15px] font-semibold text-base hover:bg-white disabled:bg-cuadro disabled:text-gris">
               Aprobar la versión radio
             </button>
-            <p className="text-[13px] text-gris">{radioAlDia ? (advertencias.length ? "Primero corregí las palabras perdidas." : "Es tu 1.ª aprobación: después sigue el color.") : "Se aprueba después de armar la versión radio con los cortes de ahora."}</p>
+            <p className="text-[13px] text-gris">{radioAlDia ? (pendientes.length ? "Primero revisá los avisos de la verificación: corregí el borde y armala de nuevo, o dalos por buenos." : "Es tu 1.ª aprobación: después sigue el color.") : "Se aprueba después de armar la versión radio con los cortes de ahora."}</p>
           </>
         )}
       </div>
@@ -340,10 +374,10 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
 }
 
 /** La onda de todo el video: lo que sale, oscuro y tachado con lápiz; los bordes de cada tramo se arrastran. */
-function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar }: {
+function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar, mirar }: {
   picos: number[]; total: number; tramos: Tramo[]; motivo: (a: number, b: number) => string | undefined; t?: number;
   sel?: Borde; elegir: (b?: Borde) => void; ir: (t: number) => void; advertencias: { texto: string; t: number }[];
-  cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void; recuperar: (a: number, b: number) => void;
+  cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void; recuperar: (a: number, b: number) => void; mirar: (t: number) => void;
 }) {
   const caja = useRef<HTMLDivElement>(null);
   const lienzo = useRef<HTMLCanvasElement>(null);
@@ -433,7 +467,13 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
               aria-label={`${lado ? "Fin" : "Inicio"} del tramo ${i + 1}: ${reloj(x)}. Flechas para mover un cuadro.`}
               aria-pressed={elegido}
               onPointerDown={(e) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); elegir({ i, lado }); setArrastre({ b: { i, lado }, base: tramos, vista: tramos }); }}
-              onPointerMove={(e) => arrastre && setArrastre({ ...arrastre, vista: moverBorde(arrastre.base, arrastre.b.i, arrastre.b.lado, tiempo(e.clientX), total) })}
+              onPointerMove={(e) => {
+                if (!arrastre) return;
+                const vista = moverBorde(arrastre.base, arrastre.b.i, arrastre.b.lado, tiempo(e.clientX), total);
+                setArrastre({ ...arrastre, vista });
+                // El video muestra el cuadro donde queda el borde, como en un editor (si el tramo se juntó con otro, donde está el puntero).
+                mirar(vista.length === arrastre.base.length ? vista[arrastre.b.i][arrastre.b.lado] : tiempo(e.clientX));
+              }}
               onPointerUp={() => { if (arrastre && linea1(arrastre.vista) !== linea1(arrastre.base)) cambiar(arrastre.vista); setArrastre(undefined); }}
               onFocus={() => !elegido && elegir({ i, lado })}
               className="group absolute inset-y-0 z-10 w-3 -translate-x-1/2 cursor-ew-resize focus-visible:outline-none"
@@ -453,8 +493,9 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
 
 /** La transcripción: lo que sale tachado con lápiz y, donde empieza cada corte, su motivo. Tocar una palabra la saca o
  *  la recupera. */
-function Texto({ palabras, tramos, salen, motivo, t, tocar }: {
-  palabras: Palabra[]; tramos: Tramo[]; salen: Tramo[]; motivo: (a: number, b: number) => string | undefined; t: number; tocar: (i: number, tramo: boolean) => void;
+function Texto({ palabras, tramos, salen, motivo, t, tocar, mover, picos }: {
+  palabras: Palabra[]; tramos: Tramo[]; salen: Tramo[]; motivo: (a: number, b: number) => string | undefined; t: number;
+  tocar: (i: number, tramo: boolean) => boolean; mover: (b: Borde, x: number) => void; picos: number[];
 }) {
   const marcas = new Map<number, string>(); // índice de la palabra → motivo del corte que empieza justo antes
   for (const [a, b] of salen) {
@@ -462,24 +503,70 @@ function Texto({ palabras, tramos, salen, motivo, t, tocar }: {
     const m = motivo(a, b);
     if (i >= 0 && m && !marcas.has(i)) marcas.set(i, m);
   }
+  const umbral = useMemo(() => umbralVoz(picos), [picos]);
+  /** El borde más cerca de la palabra (dentro de su holgura) y si corta voz. Los tiempos del texto pueden correrse. */
+  const cercano = (w: Palabra) => {
+    const medio = (w.start + w.end) / 2;
+    let mejor: { b: Borde; d: number } | undefined;
+    tramos.forEach(([a, b], i) => ([[a, 0], [b, 1]] as const).forEach(([x, lado]) => {
+      if (w.start - 0.2 < x && x < w.end + 0.2 && (!mejor || Math.abs(x - medio) < mejor.d)) mejor = { b: { i, lado }, d: Math.abs(x - medio) };
+    }));
+    if (!mejor) return undefined;
+    const x = tramos[mejor.b.i][mejor.b.lado];
+    return { borde: mejor.b, corta: picos.length ? hayVoz(picos, x, umbral) : w.start < x && x < w.end };
+  };
+  // Una palabra cortada por la mitad pregunta al tocarla; también una cuyo toque no cambiaría nada por el sonido.
+  const [duda, setDuda] = useState<number>();
+  const [vistas, setVistas] = useState<Set<number>>(() => new Set()); // «dejar el corte así»: dejan de subrayarse
+  const [aviso, setAviso] = useState<string>();
+  const w = duda !== undefined ? palabras[duda] : undefined;
+  const c = w && cercano(w);
+  const oye = w ? palabraQueda(tramos, w, picos) : false;
+  const decidir = (oir: boolean) => {
+    if (!w || !c) return;
+    const x0 = tramos[c.borde.i][c.borde.lado];
+    const afuera = c.borde.lado === 1 ? 1 : -1; // hacia lo que se corta
+    const dir = oir ? afuera : (-afuera as 1 | -1);
+    // Cortando voz: hasta el silencio más cercano. En silencio: pasa por encima del sonido de la palabra.
+    const x = !picos.length ? (dir > 0 ? w.end + 0.05 : w.start - 0.05) : c.corta ? hastaSilencio(picos, x0, dir, umbral) : pasarVoz(picos, x0, dir, umbral);
+    if (x === undefined) return setAviso("No encontré un silencio cerca: arrastrá ese borde en la onda hasta donde quieras.");
+    mover(c.borde, Math.max(0, x));
+    setDuda(undefined);
+  };
+  const cerrar = () => { if (duda !== undefined) setVistas((v) => new Set(v).add(duda)); setDuda(undefined); };
   return (
     <div className="h-[120px] shrink-0 overflow-y-auto bg-tira px-6 pt-1 pb-4 text-[16px] leading-[1.85]">
-      <p className="sticky top-0 z-10 -mx-6 mb-1 bg-tira px-6 pt-1 text-[12.5px] leading-6 text-gris">
-        {palabras.length ? <>Para cortar: tocá una palabra (otra vez la recupera) · <span className="text-papel">Mayús</span> + clic saca todo desde la última que tocaste · arrastrá sobre la onda para cortar una pausa o un tramo.</>
-          : <>No se detectaron palabras en este video: cortá arrastrando sobre la onda. Si tiene voz, volvé al Paso 3 y transcribilo de nuevo.</>}
-      </p>
+      {w && c ? (
+        <div role="dialog" aria-label={`Corte junto a «${w.text}»`} className="sticky top-0 z-10 -mx-6 mb-1 flex flex-wrap items-center gap-x-3 gap-y-1 bg-tira px-6 pt-1 text-[13px] leading-6">
+          <span className="text-papel">
+            {c.corta ? <>El corte de <span className="cifras">{reloj(tramos[c.borde.i][c.borde.lado])}</span> cae dentro de «{w.text}». ¿Cómo la querés?</>
+              : <>Acá el texto y el sonido no coinciden: «{w.text}» {oye ? "se oye" : "no se oye"}. ¿La querés?</>}
+          </span>
+          {(c.corta || !oye) && <button onClick={() => decidir(true)} className="rounded-[3px] border border-raya-fuerte px-2.5 leading-6 hover:bg-cuadro-vivo">Que se oiga entera</button>}
+          {(c.corta || oye) && <button onClick={() => decidir(false)} className="rounded-[3px] border border-raya-fuerte px-2.5 leading-6 hover:bg-cuadro-vivo">Que salga entera</button>}
+          <button onClick={cerrar} className="rounded-[3px] bg-papel px-2.5 font-semibold leading-6 text-base hover:bg-white">Dejar el corte así</button>
+          <span className={aviso ? "text-lapiz" : "text-gris"}>{aviso ?? "La Mesa mueve el borde hasta el silencio, por el sonido de la onda: guiate por lo que escuchás."}</span>
+        </div>
+      ) : (
+        <p className="sticky top-0 z-10 -mx-6 mb-1 bg-tira px-6 pt-1 text-[12.5px] leading-6 text-gris">
+          {palabras.length ? <>Para cortar: tocá una palabra (otra vez la recupera) · <span className="text-papel">Mayús</span> + clic saca todo desde la última que tocaste · arrastrá sobre la onda para cortar una pausa o un tramo · <span className="text-papel underline decoration-lapiz decoration-dotted decoration-2 underline-offset-4">subrayada</span>: el corte cae dentro de esa palabra, tocala para decidir.</>
+            : <>No se detectaron palabras en este video: cortá arrastrando sobre la onda. Si tiene voz, volvé al Paso 3 y transcribilo de nuevo.</>}
+        </p>
+      )}
       {palabras.map((w, i) => {
-        const sale = !palabraQueda(tramos, w);
+        const cruza = !vistas.has(i) && !!cercano(w)?.corta;
+        const sale = !palabraQueda(tramos, w, picos);
         const suena = w.start <= t && t < w.end;
+        const abrir = () => { setAviso(undefined); setDuda(i); };
         return (
           <span key={i}>
             {marcas.has(i) && (
               <span className="mx-1 inline-flex items-baseline gap-1 text-[13px] text-lapiz"><Scissors size={12} className="translate-y-[1px]" />{marcas.get(i)}</span>
             )}
             <button
-              onClick={(e) => tocar(i, e.shiftKey)}
-              title={`${reloj(w.start)} · tocá para ${sale ? "recuperarla" : "sacarla"} (Mayús: hasta la última que tocaste)`}
-              className={`-mx-[2px] rounded-[2px] px-[2px] transition-colors hover:bg-cuadro-vivo ${suena ? "bg-cuadro-vivo text-papel" : ""} ${sale ? "text-gris line-through decoration-lapiz decoration-2" : ""}`}
+              onClick={(e) => (cruza && !e.shiftKey ? abrir() : tocar(i, e.shiftKey) ? setDuda(undefined) : abrir())}
+              title={cruza ? `${reloj(w.start)} · el corte cae dentro de esta palabra: tocala para decidir` : `${reloj(w.start)} · tocá para ${sale ? "recuperarla" : "sacarla"} (Mayús: hasta la última que tocaste)`}
+              className={`-mx-[2px] rounded-[2px] px-[2px] transition-colors hover:bg-cuadro-vivo ${suena || duda === i ? "bg-cuadro-vivo text-papel" : ""} ${sale ? "text-gris line-through decoration-lapiz decoration-2" : ""} ${cruza ? "underline decoration-lapiz decoration-dotted decoration-2 underline-offset-4" : ""}`}
             >
               {w.text}
             </button>{" "}
