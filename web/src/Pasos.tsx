@@ -10,7 +10,7 @@ import { CUADRO, type Palabra } from "./tramos";
 type Paso = Proyecto["pasos"][number];
 export type Props = { paso: Paso; indice: number; proyecto: Proyecto };
 export const ESTADO: Record<Paso["estado"], string> = {
-  pendiente: "Pendiente", propuesto: "Propuesto por Claude", cambiado: "Cambiado por vos", aprobado: "Aprobado", desactualizado: "Desactualizado",
+  pendiente: "Pendiente", propuesto: "Propuesto por el agente", cambiado: "Cambiado por vos", aprobado: "Aprobado", desactualizado: "Desactualizado",
 };
 export const fechas = (p: Proyecto) => new Map(p.archivos.map((a) => [a.nombre, a.ms]));
 /** La dirección de un archivo de trabajo/ con su fecha, para que el navegador no muestre uno viejo; sin archivo, nada. */
@@ -30,15 +30,15 @@ export function Marco({ paso, indice, proyecto, video, acciones, children }: Pro
         {children}
       </section>
       {video}
-      <aside aria-label="Propuesta de Claude" className="flex min-h-0 flex-col gap-4">
-        <h2 className="text-[13px] font-semibold text-gris">Propuesta de Claude</h2>
+      <aside aria-label="Propuesta del agente de IA" className="flex min-h-0 flex-col gap-4">
+        <h2 className="text-[13px] font-semibold text-gris">Propuesta del agente de IA</h2>
         {paso.propuesta ? (
           <div className="min-h-0 overflow-y-auto">
             <p className="text-[16px] leading-snug">{paso.propuesta}</p>
             {paso.motivos.map((m, i) => <p key={i} className="mt-1.5 text-[14px] leading-snug text-gris">{m}</p>)}
           </div>
         ) : (
-          <p className="text-[15px] text-gris">Claude no dejó una propuesta para este paso. Podés hacerlo acá, o pedírselo por chat: <span className="text-papel">«{paso.pedido}»</span>.</p>
+          <p className="text-[15px] text-gris">El agente de IA no dejó una propuesta para este paso. Podés hacerlo acá, o pedírselo por chat: <span className="text-papel">«{paso.pedido}»</span>.</p>
         )}
         <div className="mt-auto flex shrink-0 flex-col gap-4">{acciones}</div>
       </aside>
@@ -343,7 +343,7 @@ export function Audio(props: Props) {
             <button key={p.id} role="radio" aria-checked={activa} onClick={() => { setL(p.l); probar(p.l); }}
               className={`flex flex-col items-start gap-1 rounded-[3px] px-3.5 py-2.5 text-left transition-colors ${activa ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
               <b className="cartel text-[26px]">{p.nombre}</b>
-              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone Claude" : p.id === "ultima" ? (p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
+              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone el agente" : p.id === "ultima" ? (p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
             </button>
           );
         })}

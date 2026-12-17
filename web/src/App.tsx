@@ -228,8 +228,8 @@ function Hoja({ paso, indice, proyecto }: { paso: Paso; indice: number; proyecto
         )}
       </section>
 
-      <aside aria-label="Propuesta de Claude" className="flex min-h-0 flex-col gap-4 overflow-y-auto">
-        <h2 className="text-[13px] font-semibold text-gris">Propuesta de Claude</h2>
+      <aside aria-label="Propuesta del agente de IA" className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+        <h2 className="text-[13px] font-semibold text-gris">Propuesta del agente de IA</h2>
         {paso.propuesta ? (
           <>
             <p className="text-[17px] leading-snug">{conCifras(paso.propuesta)}</p>
@@ -243,7 +243,7 @@ function Hoja({ paso, indice, proyecto }: { paso: Paso; indice: number; proyecto
           </>
         ) : (
           <p className="text-[15px] leading-relaxed text-gris">
-            Claude todavía no propuso este paso. Pedíselo por chat, por ejemplo: <span className="text-papel">«{d.pedido}»</span>, y aparece acá solo.
+            El agente de IA todavía no propuso este paso. Pedíselo por chat, por ejemplo: <span className="text-papel">«{d.pedido}»</span>, y aparece acá solo.
           </p>
         )}
         <p className="text-[13px] text-gris">Estado: <span className={paso.estado === "desactualizado" ? "text-lapiz" : "text-papel"}>{ESTADO[paso.estado]}</span></p>
@@ -264,7 +264,7 @@ function Hoja({ paso, indice, proyecto }: { paso: Paso; indice: number; proyecto
           )}
           {(paso.estado === "propuesto" || paso.estado === "cambiado") && (
             <p className="rounded-md bg-tira px-4 py-3 text-[14px] leading-snug text-gris">
-              Para aprobarlo, por ahora decíselo a Claude por chat: <span className="text-papel">«aprobá {paso.nombre.toLowerCase()}»</span>.
+              Para aprobarlo, por ahora decíselo al agente por chat: <span className="text-papel">«aprobá {paso.nombre.toLowerCase()}»</span>.
             </p>
           )}
         </div>

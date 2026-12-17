@@ -167,7 +167,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   if (!palabras) {
     return (
       <main className="grid flex-1 place-items-center px-6 text-center text-gris">
-        {falla ? <p className="max-w-[60ch]">{falla.includes("tomas.json") ? <>Para cortar hace falta la transcripción. Pedile a Claude por chat <span className="text-papel">«transcribí las tomas»</span>.</> : falla}</p> : <p>Leyendo la transcripción…</p>}
+        {falla ? <p className="max-w-[60ch]">{falla.includes("tomas.json") ? <>Para cortar hace falta la transcripción. Pedile al agente de IA por chat <span className="text-papel">«transcribí las tomas»</span>.</> : falla}</p> : <p>Leyendo la transcripción…</p>}
       </main>
     );
   }
@@ -297,15 +297,15 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
   const aprobado = paso.estado === "aprobado";
 
   return (
-    <aside aria-label="Propuesta de Claude" className="flex min-h-0 flex-col gap-4">
-      <h2 className="text-[13px] font-semibold text-gris">Propuesta de Claude</h2>
+    <aside aria-label="Propuesta del agente de IA" className="flex min-h-0 flex-col gap-4">
+      <h2 className="text-[13px] font-semibold text-gris">Propuesta del agente de IA</h2>
       {paso.propuesta ? (
         <div className="min-h-0 overflow-y-auto">
           <p className="text-[16px] leading-snug">{paso.propuesta}</p>
           {paso.motivos.map((m, i) => <p key={i} className="mt-1.5 text-[14px] leading-snug text-gris">{m}</p>)}
         </div>
       ) : (
-        <p className="text-[15px] text-gris">Claude todavía no propuso cortes. Pedíselo por chat: <span className="text-papel">«proponé los cortes»</span>.</p>
+        <p className="text-[15px] text-gris">El agente de IA todavía no propuso cortes. Pedíselo por chat: <span className="text-papel">«proponé los cortes»</span>.</p>
       )}
 
       <div className="mt-auto flex shrink-0 flex-col gap-3 border-t border-raya pt-4">
