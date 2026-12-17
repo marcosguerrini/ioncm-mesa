@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "ioncm",
+  "description": "Herramientas de ionCM para Claude.",
+  "owner": { "name": "ionCM", "url": "https://github.com/marcosguerrini" },
+  "plugins": [
+    {
+      "name": "ioncm-mesa",
+      "description": "Mesa de edición visual para reels y la skill flujo-video: de las tomas crudas a HyperFrames.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

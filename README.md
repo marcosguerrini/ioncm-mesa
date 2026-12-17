@@ -1,0 +1,40 @@
+# ionCM Mesa
+
+Mesa de edición visual para reels hechos con Claude. Va entre las tomas crudas y HyperFrames: en vez de pedir cada ajuste por chat, revisás y retocás cada paso mirando el video, y cuando está listo pasa a la plantilla de tu marca para los gráficos.
+
+1. **Tomas:** orden, HDR del iPhone a SDR, 30 fps.
+2. **Audio:** limpieza de voz con barras y comparación A/B de 10 s contra el original.
+3. **Transcripción:** palabra por palabra (Parakeet, local), con las correcciones de nombres de la marca.
+4. **Cortes:** tocando palabras o arrastrando sobre la onda; arma la versión radio y verifica que ningún corte se coma una palabra (1.ª aprobación).
+5. **Color:** 12 looks, temperatura, exposición, contraste, saturación y curva, en vivo; lo que ves es lo que sale.
+6. **HyperFrames:** copia la plantilla de la marca, aplica el color en un solo encode, deja la transcripción oficial y abre la vista previa (2.ª aprobación).
+
+Claude hace el trabajo inicial y deja su propuesta en cada paso; vos aceptás o cambiás. Todo es local: escucha solo en `127.0.0.1`, no sube nada a internet y no toca las tomas originales (`crudos/`).
+
+## Requisitos
+- macOS (el paso de HDR a SDR usa `avconvert` de Apple); Apple Silicon recomendado.
+- [Claude Code](https://claude.com/claude-code), [Bun](https://bun.sh), ffmpeg, Node 22 o más, Python 3.
+- Para la skill: las skills de HyperFrames, Parakeet (~640 MB) y deep-filter. `skills/flujo-video/scripts/chequear.sh` dice qué falta y cómo instalarlo.
+
+## Instalar (como plugin de Claude Code)
+```
+/plugin marketplace add marcosguerrini/ioncm-mesa
+/plugin install ioncm-mesa@ioncm
+```
+Trae la skill `flujo-video` y la Mesa. La primera vez:
+1. `bun install` en la carpeta del plugin (Claude te lo propone).
+2. Creá `~/.config/ioncm-mesa/marcas.json` a partir de `marcas.example.json`: por cada marca, su plantilla de HyperFrames y su lista de correcciones de nombres.
+
+Después, decile a Claude «voy a hacer un reel con estas tomas»: prepara todo y te abre la Mesa.
+
+## Abrirla a mano
+```
+bun run mesa <carpeta-del-video> --marca <marca>
+```
+Levanta `http://127.0.0.1:4848` y lo abre en el navegador. La carpeta del video tiene `crudos/` (las tomas) y `trabajo/` (lo que arma cada paso). `MESA_PORT` cambia el puerto, `MESA_NO_ABRIR=1` no abre el navegador, `MESA_CONFIG` cambia la carpeta de configuración y `MESA_SCRIPTS` la de los scripts.
+
+## Desarrollo
+En una terminal `MESA_DEV=1 bun --hot server/index.ts <carpeta> --marca <marca>`, en otra `bun run web` (Vite en `http://127.0.0.1:5199`). Pruebas: `bun test`. Tipos: `bun run typecheck`.
+
+## Licencia
+MIT. Las letras de la Mesa (Sofia Sans y JetBrains Mono) son SIL Open Font License. Las letras y plantillas de cada marca no vienen con la Mesa.

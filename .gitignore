@@ -1,0 +1,11 @@
+node_modules/
+dist/
+prueba/
+.DS_Store
+ultimo-audio.json
+
+# Notas internas: quedan en esta Mac, fuera del repo público
+PROMPT-INICIO.md
+ROADMAP.md
+PRODUCT.md
+.impeccable/

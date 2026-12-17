@@ -1,0 +1,7 @@
+{
+  "mimarca": {
+    "nombre": "Mi Marca",
+    "plantilla": "~/ruta/a/la/plantilla-hyperframes-de-la-marca",
+    "correcciones": "~/ruta/a/la/plantilla-hyperframes-de-la-marca/correcciones.json"
+  }
+}

@@ -1,0 +1,22 @@
+#!/bin/bash
+# Limpia el ruido y retoca la voz de un video o audio, sin subir nada a internet.
+# Uso: limpiar-voz entrada.mov salida.wav [tope de reducción en dB: 100 = fuerte (por defecto), 12 = suave] [retoque 0–1: 1 = el de siempre]
+set -euo pipefail
+[ $# -ge 2 ] || { sed -n '2,3p' "$0"; exit 1; }
+ent=$1 sal=$2 tope=${3:-100} r=${4:-1}
+[ -f "$ent" ] || { echo "no existe: $ent" >&2; exit 1; }
+awk -v r="$r" 'BEGIN{exit !(r ~ /^(0|1|0?\.[0-9]+|1\.0*)$/)}' || { echo "retoque va de 0 a 1: $r" >&2; exit 1; }
+[ "$ent" != "$sal" ] || { echo "la salida no puede pisar el original" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+ffmpeg -v error -i "$ent" -vn -ac 1 -ar 48000 -c:a pcm_s16le "$tmp/voz.wav"
+"${DEEP_FILTER:-$(command -v deep-filter || echo "$HOME/.local/bin/deep-filter")}" -D -a "$tope" -o "$tmp/limpia" "$tmp/voz.wav" >/dev/null
+# menos retumbe, más claridad, volumen parejo, eses suaves
+# el retoque escala ecualización, compresión y eses (0 = sin pulir, 1 = lo de siempre); highpass y −20 LUFS van igual
+pulido=$(awk -v r="$r" 'BEGIN{printf "highpass=f=80,equalizer=f=280:t=q:w=1:g=%g,equalizer=f=3200:t=q:w=0.9:g=%g,highshelf=f=9000:g=%g,acompressor=threshold=-24dB:ratio=%g:attack=8:release=140:makeup=1,deesser=i=%g", -2*r, 2.5*r, 2*r, 1+1.5*r, 0.25*r}')
+lufs() { ffmpeg -hide_banner -nostats -i "$1" -af ebur128 -f null - 2>&1 | awk '/^ +I:/{v=$2} END{print v}'; }
+g=$(awk -v l="$(lufs "$tmp/limpia/voz.wav")" 'BEGIN{print -20-l}')
+ffmpeg -v error -i "$tmp/limpia/voz.wav" -af "volume=${g}dB,$pulido" "$tmp/pulida.wav"
+g=$(awk -v l="$(lufs "$tmp/pulida.wav")" 'BEGIN{print -20-l}')
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$tmp/voz.wav")
+ffmpeg -v error -y -i "$tmp/pulida.wav" -af "volume=${g}dB,alimiter=limit=0.89:level=0,apad" -t "$dur" -ar 48000 -c:a pcm_s16le "$sal"
+echo "$sal · ${dur}s · $(lufs "$sal") LUFS"

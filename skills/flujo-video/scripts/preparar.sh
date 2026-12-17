@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Deja las tomas listas para cortar: SDR (el iPhone graba en HDR), voz limpia (limpiar-voz), 30 fps,
+# todas unidas en un solo archivo. Imprime dónde empieza cada toma dentro del resultado.
+# Uso: preparar.sh <salida.mp4> <toma1> [toma2 ...]     SIN_LIMPIAR=1 conserva el audio original (tomas sin voz)
+set -euo pipefail
+[ $# -ge 2 ] || { sed -n '2,4p' "$0"; exit 1; }
+sal=$1; shift
+aqui=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+ent=() fil='' t=0 i=0
+for toma in "$@"; do
+  trc=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer -of default=nw=1:nk=1 "$toma" | head -1)
+  v=$toma
+  if [[ "$trc" == arib-std-b67 || "$trc" == smpte2084 ]]; then
+    command -v avconvert >/dev/null || { echo "$toma es HDR y no hay avconvert (solo macOS): pasala a SDR antes" >&2; exit 1; }
+    v="$tmp/sdr$i.mov"; avconvert -s "$toma" -o "$v" -p PresetHighestQuality --replace >/dev/null 2>&1  # tone-mapping de Apple
+  fi
+  a=$v
+  if [ -z "${SIN_LIMPIAR:-}" ] && ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$toma" | grep -q .; then
+    a="$tmp/voz$i.wav"; "$aqui/limpiar-voz" "$v" "$a" >/dev/null
+  fi
+  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v")
+  ent+=(-i "$v" -i "$a")
+  fil+="[$((2*i)):v]fps=30,setsar=1,format=yuv420p[v$i];[$((2*i+1)):a]aresample=48000,apad,atrim=0:$d[a$i];"
+  printf '%-40s empieza en %7.3f s\n' "$(basename "$toma")" "$t"
+  t=$(python3 -c "print($t+$d)"); i=$((i+1))
+done
+for ((k=0;k<i;k++)); do fil+="[v$k][a$k]"; done
+ffmpeg -v error -y "${ent[@]}" -filter_complex "${fil}concat=n=$i:v=1:a=1[v][a]" -map '[v]' -map '[a]' \
+  -c:v libx264 -crf 14 -preset medium -g 15 -color_primaries bt709 -color_trc bt709 -colorspace bt709 \
+  -c:a aac -b:a 256k -movflags +faststart "$sal"
+echo "$sal · $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$sal") s"

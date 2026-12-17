@@ -1,0 +1,464 @@
+import { Hono, type Context } from "hono";
+import { streamSSE } from "hono/streaming";
+import { serveStatic } from "hono/bun";
+import { parseArgs } from "node:util";
+import { basename, dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch } from "node:fs";
+import { z } from "zod";
+import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
+import { anotarPaso, leerPasos, textoZod, type Proyecto } from "./pasos";
+import { duracion, linea1, minutos } from "../web/src/tramos";
+import { aCube, hornear, LOOKS, RANGOS } from "../web/src/lut";
+import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
+import { onda } from "./onda";
+import { contenido } from "./hyperframes";
+import { avisos, cancelar, empezar, trabajo as proceso } from "./procesos";
+
+const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { marca: { type: "string" } } });
+if (positionals.length !== 1 || !values.marca) {
+  console.error("Uso: bun run mesa <carpeta-del-video> --marca <marca de marcas.json>");
+  process.exit(2);
+}
+const raiz = abrirCarpeta(positionals[0]);
+const casa = (p: string) => p.replace(/^~(?=\/)/, homedir());
+const Marca = z.object({ nombre: z.string(), plantilla: z.string().transform(casa), correcciones: z.string().transform(casa) });
+// La configuración de cada persona vive fuera del repo (el plugin se reemplaza al actualizarse): marcas.json y ultimo-audio.json.
+const CONFIG = casa(process.env.MESA_CONFIG ?? "~/.config/ioncm-mesa");
+const MARCAS = join(CONFIG, "marcas.json");
+if (!existsSync(MARCAS)) {
+  console.error(`Falta ${MARCAS}: copiá marcas.example.json de la Mesa ahí y poné la plantilla y las correcciones de tus marcas.`);
+  process.exit(2);
+}
+const marcas = z.record(z.string(), Marca).parse(JSON.parse(readFileSync(MARCAS, "utf8")));
+const marca = marcas[values.marca];
+if (!marca) {
+  console.error(`No conozco la marca «${values.marca}». Marcas en marcas.json: ${Object.keys(marcas).join(", ")}`);
+  process.exit(2);
+}
+mkdirSync(join(raiz, "trabajo"), { recursive: true });
+
+const PUERTO = Number(process.env.MESA_PORT ?? 4848);
+const DEV = !!process.env.MESA_DEV; // con Vite en 5199 delante (bun run dev)
+const hosts = new Set([PUERTO, ...(DEV ? [5199] : [])].flatMap((p) => [`127.0.0.1:${p}`, `localhost:${p}`]));
+const origenes = new Set([...hosts].map((h) => `http://${h}`));
+
+const app = new Hono();
+
+// Contra DNS rebinding: solo pedidos dirigidos a este servidor local y desde su propia página. Sec-Fetch-Site frena
+// también a una página ajena que pide un archivo con <video src> o <img src>, que no mandan Origin. Abrir la Mesa
+// desde un enlace sí se deja: es una navegación de página completa y el otro sitio no puede leerla.
+const sitios = new Set(["same-origin", "none", undefined]);
+app.use(async (c, next) => {
+  const origen = c.req.header("origin");
+  const ajeno = !sitios.has(c.req.header("sec-fetch-site")) && !(c.req.header("sec-fetch-mode") === "navigate" && c.req.header("sec-fetch-dest") === "document");
+  if (!hosts.has(c.req.header("host") ?? "") || (origen && !origenes.has(origen)) || ajeno) return c.text("prohibido", 403, { "Cache-Control": "no-store" });
+  await next();
+});
+app.onError((e, c) =>
+  e instanceof Prohibido ? c.json({ error: e.message }, 403)
+  : e instanceof z.ZodError ? c.json({ error: textoZod(e) }, 400)
+  : e instanceof ArchivoMal ? c.json({ error: e.message }, 409)
+  : (console.error(e), c.json({ error: "error interno" }, 500)));
+
+// Un temporal puede desaparecer entre readdir y stat, o ser un enlace roto: se saltea.
+const trabajo = () =>
+  readdirSync(join(raiz, "trabajo")).flatMap((n) => {
+    const st = !n.startsWith(".") && statSync(join(raiz, "trabajo", n), { throwIfNoEntry: false });
+    return st ? [{ nombre: n, bytes: st.size, ms: Math.round(st.mtimeMs) }] : [];
+  });
+
+app.get("/api/proyecto", (c) => c.json<Proyecto>({ nombre: basename(raiz), carpeta: raiz, marca: marca.nombre, archivos: trabajo(), crudos: crudos(), proceso: proceso(), ...leerPasos(raiz) }));
+
+// Archivos de la carpeta del video (solo lectura), p. ej. /api/archivo/trabajo/tomas.mp4
+app.get("/api/archivo/*", (c) => {
+  const rel = decodeURIComponent(c.req.path.slice("/api/archivo/".length));
+  const p = ruta(raiz, rel);
+  return statSync(p, { throwIfNoEntry: false })?.isFile() ? new Response(Bun.file(p)) : c.json({ error: "no existe" }, 404);
+});
+
+// Paso 4 Cortes. Los scripts de flujo-video se llaman tal cual, con lista de argumentos y rutas fijas dentro de trabajo/.
+const S = casa(process.env.MESA_SCRIPTS ?? resolve(import.meta.dir, "../skills/flujo-video/scripts")); // los de la skill que viene con la Mesa
+const enTrabajo = (n: string) => ruta(raiz, `trabajo/${n}`);
+/** tomas.json es una lista de palabras o {"words": [...]}, según quién lo escribió. */
+const lista = (d: unknown): { text: string }[] => (Array.isArray(d) ? d : (d as { words: { text: string }[] }).words);
+const palabras = (d: unknown) => z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })).parse(lista(d));
+const cortesActuales = () => (existsSync(enTrabajo("cortes.txt")) ? leerCortes(readFileSync(enTrabajo("cortes.txt"), "utf8")) : undefined);
+const queda = (t: Cortes["tramos"]) => minutos(duracion(t));
+const correcciones = () => (existsSync(marca.correcciones) ? [marca.correcciones] : []);
+const valores = (id: string) => (leerPasos(raiz).pasos.find((p) => p.id === id)?.valores ?? {}) as Record<string, unknown>;
+const corriendo = (c: Context) => (proceso()?.estado === "corriendo" ? c.json({ error: "esperá a que termine el proceso que corre" }, 423) : undefined); // 423: ocupado, distinto de los demás 409
+const arrancado = (c: Context, ok: boolean) => (ok ? c.json({ ok }) : c.json({ error: "ya hay un proceso corriendo" }, 423));
+
+app.get("/api/palabras", (c) => {
+  if (!existsSync(enTrabajo("tomas.json"))) return c.json({ error: "falta trabajo/tomas.json (Paso 3)" }, 404);
+  return c.json(palabras(JSON.parse(readFileSync(enTrabajo("tomas.json"), "utf8"))));
+});
+
+app.get("/api/cortes", async (c) => {
+  if (!existsSync(enTrabajo("tomas.json"))) return c.json({ error: "falta trabajo/tomas.json (Paso 3)" }, 404);
+  // dur: sin palabras (un video sin voz), lo que queda por defecto es el video entero.
+  return c.json({ palabras: palabras(JSON.parse(readFileSync(enTrabajo("tomas.json"), "utf8"))), cortes: cortesActuales() ?? null, dur: existsSync(enTrabajo("tomas.mp4")) ? await duracionDe(enTrabajo("tomas.mp4")) : 0 });
+});
+
+app.get("/api/onda", async (c) => {
+  if (!existsSync(enTrabajo("tomas.mp4"))) return c.json({ error: "falta trabajo/tomas.mp4 (Paso 1)" }, 404);
+  return c.json(await onda(enTrabajo("tomas.mp4"), enTrabajo(".mesa/onda.json")));
+});
+
+app.put("/api/cortes", async (c) => {
+  const nuevo = Cortes.omit({ otras: true }).parse(await c.req.json());
+  const antes = cortesActuales();
+  const texto = escribirCortes({ ...nuevo, otras: antes?.otras ?? [] });
+  if (antes && texto === escribirCortes(antes)) return c.json({ ok: true }); // nada cambió: no se pierde la aprobación
+  escribirArchivo(raiz, "trabajo/cortes.txt", texto);
+  anotarPaso(raiz, "cortes", { estado: "cambiado", que: `queda ${queda(nuevo.tramos)} en ${nuevo.tramos.length} tramos` });
+  return c.json({ ok: true });
+});
+
+app.post("/api/cortes/radio", (c) => {
+  const cortes = cortesActuales();
+  if (!cortes) return c.json({ error: "todavía no hay cortes.txt" }, 409);
+  const tramos = linea1(cortes.tramos);
+  // Rutas absolutas y ya revisadas (las que se escriben, con permiso de escritura: un enlace a crudos/ o afuera se rechaza).
+  // Los scripts corren desde su carpeta, no desde la del video: cortar.sh busca transcript-cut también en ./.claude/.
+  const [tomas, tomasJson] = [enTrabajo("tomas.mp4"), enTrabajo("tomas.json")];
+  const [radio, radioJson] = [ruta(raiz, "trabajo/radio.mp4", { escribir: true }), ruta(raiz, "trabajo/radio.json", { escribir: true })];
+  const ok = empezar("cortes", ["Cortando", "Transcribiendo el corte", "Verificando"], S, async (etapa) => {
+    anotarPaso(raiz, "cortes", { valores: { radio: null, verificar: [], variaciones: [] } }); // si se corta a mitad, radio.mp4 no vale
+    await etapa(0, [`${S}/cortar.sh`, tomas, tomasJson, tramos, radio]);
+    await etapa(1, [`${S}/transcribir.sh`, radio, radioJson, ...correcciones()]);
+    const sal = await etapa(2, ["python3", `${S}/palabras.py`, "verificar", tomasJson, tramos, radioJson], [0, 1]);
+    // palabras.py sale con 1 si encontró palabras perdidas, pero también si se cayó: sin su resumen no hay verificación.
+    if (!/esperadas \d+ · en el corte \d+/.test(sal)) throw new Error("la verificación no terminó (palabras.py no dio su resumen)");
+    const tras = (clave: string) => sal.split("\n").filter((l) => l.includes(clave)).map((l) => l.slice(l.indexOf(clave) + clave.length).trim());
+    anotarPaso(raiz, "cortes", { valores: { radio: tramos, verificar: tras("corregir el tramo:"), variaciones: tras("si hay dudas):") }, que: `armó la versión radio (${queda(cortes.tramos)})` });
+  });
+  return arrancado(c, ok);
+});
+
+// Paso 1 Tomas: los videos de crudos/ en el orden de pasos.json (los que no están, fuera del video).
+const VIDEO = /^[^.].*\.(mov|mp4|m4v)$/i;
+const crudos = () => (existsSync(join(raiz, "crudos")) ? readdirSync(join(raiz, "crudos")).filter((n) => VIDEO.test(n)).sort() : []);
+const orden = () => {
+  const o = valores("tomas").orden, hay = crudos();
+  return Array.isArray(o) ? o.filter((n): n is string => hay.includes(n)) : hay;
+};
+const salida = async (cmd: string[]) => {
+  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+  const t = await new Response(p.stdout).text();
+  return (await p.exited) === 0 ? t : "";
+};
+const durs = new Map<string, number>(); // por ruta y fecha del archivo
+const duracionDe = async (p: string) => {
+  const k = `${p}:${statSync(p).mtimeMs}`;
+  if (!durs.has(k)) durs.set(k, Number(await salida(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p])) || 0);
+  return durs.get(k)!;
+};
+app.get("/api/tomas", async (c) => {
+  const tomas = crudos().map((nombre) => ({ nombre, p: ruta(raiz, `crudos/${nombre}`) }));
+  // El cuadro lo saca macOS (qlmanage), que pasa el HDR del iPhone a SDR como en Fotos; ffmpeg lo dejaría lavado.
+  const cuadros = ruta(raiz, "trabajo/.mesa/cuadros", { escribir: true });
+  const png = (p: string) => join(cuadros, `${basename(p)}.png`);
+  const faltan = tomas.filter((t) => !existsSync(png(t.p))).map((t) => t.p);
+  if (faltan.length) { mkdirSync(cuadros, { recursive: true }); await salida(["qlmanage", "-t", "-s", "360", "-o", cuadros, ...faltan]); }
+  return c.json({
+    orden: orden(),
+    tomas: await Promise.all(tomas.map(async ({ nombre, p }) => ({ nombre, dur: await duracionDe(p), cuadro: existsSync(png(p)) ? `trabajo/.mesa/cuadros/${basename(p)}.png` : null }))),
+  });
+});
+
+app.put("/api/tomas", async (c) => {
+  const espera = corriendo(c); // al terminar, el proceso anotaría su orden encima
+  if (espera) return espera;
+  const { orden: nuevo } = z.object({ orden: z.array(z.string()).min(1).max(200) }).parse(await c.req.json());
+  const hay = crudos();
+  if (new Set(nuevo).size !== nuevo.length || nuevo.some((n) => !hay.includes(n))) return c.json({ error: "esas tomas no están en crudos/" }, 400);
+  if (nuevo.join("\n") === orden().join("\n")) return c.json({ ok: true });
+  anotarPaso(raiz, "tomas", { estado: "cambiado", valores: { orden: nuevo, inicios: null }, que: `orden: ${nuevo.join(", ")}` });
+  return c.json({ ok: true });
+});
+
+app.post("/api/tomas/preparar", (c) => {
+  const lista = orden();
+  if (!lista.length) return c.json({ error: "no hay tomas en crudos/" }, 409);
+  const entradas = lista.map((n) => ruta(raiz, `crudos/${n}`));
+  // Se arma en .mesa/ y se pone en su lugar al terminar: cancelado a mitad, no queda un tomas-original.mp4 roto.
+  const [tmp, final] = [ruta(raiz, "trabajo/.mesa/tomas-original.mp4", { escribir: true }), ruta(raiz, "trabajo/tomas-original.mp4", { escribir: true })];
+  mkdirSync(dirname(tmp), { recursive: true });
+  const ok = empezar("tomas", ["Preparando las tomas"], S, async (etapa) => {
+    const sal = await etapa(0, ["env", "SIN_LIMPIAR=1", `${S}/preparar.sh`, tmp, ...entradas]);
+    renameSync(tmp, final);
+    const inicios = [...sal.matchAll(/empieza en +([\d.]+) s$/gm)].map((m) => Number(m[1]));
+    if (inicios.length !== lista.length) throw new Error("preparar.sh no dijo dónde empieza cada toma");
+    anotarPaso(raiz, "tomas", { estado: "aprobado", siguientes: true, valores: { orden: lista, inicios }, que: `preparó ${lista.length} tomas` });
+  });
+  return arrancado(c, ok);
+});
+
+// Paso 2 Audio: tomas-original.mp4 → tomas.mp4 con la voz limpia (o el audio original), sin recomprimir el video.
+// Limpieza = tope de reducción en dB (deep-filter) y retoque 0–1 (ecualización y compresión de limpiar-voz).
+const Limpieza = z.object({ original: z.boolean().default(false), reduccion: z.number().int().min(0).max(100), retoque: z.number().min(0).max(1) });
+type L = z.infer<typeof Limpieza>;
+const args = (l: L) => [String(l.reduccion), String(Math.round(l.retoque * 100) / 100)];
+const descripcion = (l: L) => (l.original ? "voz original" : `reducción ${l.reduccion} dB, retoque ${Math.round(l.retoque * 100)} %`);
+const sinOriginal = (c: Context) => (existsSync(enTrabajo("tomas-original.mp4")) ? undefined : c.json({ error: "primero prepará las tomas (Paso 1)" }, 409));
+
+app.post("/api/audio", async (c) => {
+  const l = Limpieza.parse(await c.req.json());
+  const falta = sinOriginal(c);
+  if (falta) return falta;
+  const orig = enTrabajo("tomas-original.mp4");
+  const [voz, tmp, final] = ["trabajo/.mesa/voz.wav", "trabajo/.mesa/tomas.mp4", "trabajo/tomas.mp4"].map((r) => ruta(raiz, r, { escribir: true }));
+  mkdirSync(dirname(tmp), { recursive: true });
+  const juntar = ["ffmpeg", "-v", "error", "-y", "-i", orig];
+  const ok = empezar("audio", l.original ? ["Copiando el audio original"] : ["Limpiando la voz", "Uniéndola al video"], S, async (etapa) => {
+    if (l.original) await etapa(0, [...juntar, "-c", "copy", "-movflags", "+faststart", tmp]);
+    else {
+      await etapa(0, [`${S}/limpiar-voz`, orig, voz, ...args(l)]);
+      await etapa(1, [...juntar, "-i", voz, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", tmp]);
+    }
+    renameSync(tmp, final);
+    anotarPaso(raiz, "audio", { estado: "cambiado", valores: { preset: l.original ? "original" : null, reduccion_db: l.reduccion, retoque: l.retoque }, que: descripcion(l) });
+  });
+  return arrancado(c, ok);
+});
+
+// El último audio aprobado en la Mesa, por marca: la opción «Última» del Paso 2 en el próximo video. Es de la Mesa, no del
+// video: vive junto a marcas.json y solo lo escribe «Aprobar el audio».
+const ULTIMO = join(CONFIG, "ultimo-audio.json");
+const ultimos = (): Record<string, L> => {
+  try { return z.record(z.string(), Limpieza).parse(JSON.parse(readFileSync(ULTIMO, "utf8"))); } catch { return {}; } // falta o está roto: se empieza de cero
+};
+app.get("/api/audio/ultimo", (c) => c.json(ultimos()[values.marca!] ?? null));
+
+// A/B: 10 s de tomas-original.mp4 limpios (B) contra los mismos 10 s sin limpiar pero llevados a −20 LUFS (A, con tope 0 y
+// retoque 0), así el volumen no decide la comparación. Quedan en .mesa/; la página los pide cuando el proceso termina.
+let prueba: { desde: number; reduccion: number; retoque: number; ms: number } | undefined;
+app.get("/api/audio/prueba", (c) => c.json(prueba ?? null));
+app.post("/api/audio/prueba", async (c) => {
+  const { desde, ...l } = Limpieza.extend({ desde: z.number().min(0) }).parse(await c.req.json());
+  const falta = sinOriginal(c) ?? corriendo(c);
+  if (falta) return falta;
+  const orig = enTrabajo("tomas-original.mp4");
+  const dur = await duracionDe(orig);
+  const inicio = Math.max(0, Math.min(desde, dur - 10)); // deep-filter se cae con un tramo vacío
+  const [tramo, a, b] = ["trabajo/.mesa/prueba.wav", "trabajo/.mesa/prueba-a.wav", "trabajo/.mesa/prueba-b.wav"].map((r) => ruta(raiz, r, { escribir: true }));
+  mkdirSync(dirname(tramo), { recursive: true });
+  const ok = empezar("audio-prueba", ["Recortando 10 s", "Limpiando el tramo", "Igualando el original"], S, async (etapa) => {
+    prueba = undefined; // sus archivos se pisan ahora
+    await etapa(0, ["ffmpeg", "-v", "error", "-y", "-ss", inicio.toFixed(3), "-t", "10", "-i", orig, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", tramo]);
+    await etapa(1, [`${S}/limpiar-voz`, tramo, b, ...args(l)]);
+    await etapa(2, [`${S}/limpiar-voz`, tramo, a, "0", "0"]);
+    prueba = { desde: inicio, reduccion: l.reduccion, retoque: l.retoque, ms: Date.now() };
+  });
+  return arrancado(c, ok);
+});
+
+// Paso 5 Color: los valores se hornean acá con el mismo código que la vista en vivo, así color.cube es lo que se vio.
+const Punto = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)]);
+const Color = z.object({
+  lut: z.enum(LOOKS.map((l) => l.id) as [string, ...string[]]), intensidad: z.number().min(0).max(1),
+  ...(Object.fromEntries(Object.entries(RANGOS).map(([k, r]) => [k, z.number().min(r.min).max(r.max)])) as Record<keyof typeof RANGOS, z.ZodNumber>),
+  curvas: z.array(Punto).min(2).max(16),
+});
+app.put("/api/color", async (c) => {
+  const v = Color.parse(await c.req.json());
+  const antes = Color.safeParse(valores("color"));
+  // Nada cambió y el color.cube está al día: no se pierde la aprobación. Desactualizado (cambió el corte), se vuelve a escribir.
+  const estado = leerPasos(raiz).pasos.find((p) => p.id === "color")?.estado;
+  if (antes.success && JSON.stringify(antes.data) === JSON.stringify(v) && estado !== "desactualizado" && fecha("trabajo/color.cube") >= fecha("trabajo/radio.mp4") && fecha("trabajo/color.cube")) return c.json({ ok: true });
+  escribirArchivo(raiz, "trabajo/color.cube", aCube(hornear(v)));
+  anotarPaso(raiz, "color", { estado: "cambiado", valores: v, que: `${LOOKS.find((l) => l.id === v.lut)!.nombre}${v.intensidad < 1 ? ` al ${Math.round(v.intensidad * 100)} %` : ""}` });
+  return c.json({ ok: true });
+});
+
+// Paso 3 Transcripción
+app.post("/api/transcripcion", (c) => {
+  if (!existsSync(enTrabajo("tomas.mp4"))) return c.json({ error: "falta trabajo/tomas.mp4 (Paso 2)" }, 409);
+  // A un temporal: cancelado a mitad, tomas.json (con lo que corregiste a mano) queda como estaba.
+  const [tomas, tmp, json] = [enTrabajo("tomas.mp4"), ruta(raiz, "trabajo/.mesa/tomas.json", { escribir: true }), ruta(raiz, "trabajo/tomas.json", { escribir: true })];
+  mkdirSync(dirname(tmp), { recursive: true });
+  const ok = empezar("transcripcion", ["Transcribiendo con Parakeet"], S, async (etapa) => {
+    await etapa(0, [`${S}/transcribir.sh`, tomas, tmp, ...correcciones()]);
+    const n = palabras(JSON.parse(readFileSync(tmp, "utf8"))).length;
+    renameSync(tmp, json);
+    // «cambiado»: lo hizo la Mesa (vos), no una propuesta de Claude por chat.
+    anotarPaso(raiz, "transcripcion", { estado: "cambiado", siguientes: true, valores: { palabras: n }, que: `transcribió ${n} palabras` });
+  });
+  return arrancado(c, ok);
+});
+
+const sinBordes = (t: string) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""); // palabras.py compara sin puntuación
+app.put("/api/transcripcion/palabra", async (c) => {
+  const linea = z.string().trim().min(1).max(80).regex(/^[^\n\r]*$/);
+  const espera = corriendo(c); // transcribir.sh pisaría la corrección
+  if (espera) return espera;
+  const { i, antes, texto, propio } = z.object({ i: z.number().int().nonnegative(), antes: z.string(), texto: linea, propio: z.boolean() }).parse(await c.req.json());
+  const datos = JSON.parse(readFileSync(enTrabajo("tomas.json"), "utf8"));
+  palabras(datos);
+  const w = lista(datos);
+  if (w[i]?.text !== antes) return c.json({ error: "la transcripción cambió mientras tanto: elegí la palabra de nuevo" }, 409);
+  const [k, v] = [sinBordes(antes), sinBordes(texto)];
+  if (propio && k && v && k !== v) {
+    // Fuera de la carpeta del video solo se escribe este archivo, el de la marca declarado en marcas.json.
+    const tabla = existsSync(marca.correcciones) ? z.record(z.string(), z.string()).parse(JSON.parse(readFileSync(marca.correcciones, "utf8"))) : {};
+    reemplazar(marca.correcciones, JSON.stringify({ ...tabla, [k]: v }, null, 2) + "\n");
+  }
+  w[i].text = texto; // después de la marca: si su archivo falla, no queda una corrección sin anotar
+  escribirArchivo(raiz, "trabajo/tomas.json", JSON.stringify(datos, null, 2) + "\n");
+  const estado = leerPasos(raiz).pasos.find((p) => p.id === "transcripcion")?.estado;
+  // Un nombre propio cambia radio.json la próxima vez que se arme: los cortes quedan para rehacer.
+  anotarPaso(raiz, "transcripcion", { estado: estado === "desactualizado" ? undefined : "cambiado", siguientes: propio, que: `«${antes}» → «${texto}»${propio ? ` (sumada a las correcciones de ${marca.nombre})` : ""}` });
+  return c.json({ ok: true });
+});
+
+// Aprobar audio o transcripción: en orden (los anteriores aprobados, este no desactualizado) y con su archivo más nuevo
+// que el del paso anterior.
+const fecha = (rel: string) => statSync(ruta(raiz, rel), { throwIfNoEntry: false })?.mtimeMs ?? 0; // relativo a la carpeta del video
+const APROBAR = {
+  audio: ["trabajo/tomas.mp4", "trabajo/tomas-original.mp4"], transcripcion: ["trabajo/tomas.json", "trabajo/tomas.mp4"],
+  color: ["trabajo/color.cube", "trabajo/radio.mp4"], hyperframes: ["reel/assets/clips/voz.mp4", "trabajo/radio.mp4", "trabajo/color.cube"],
+} as const;
+app.post("/api/pasos/:id/aprobar", (c) => {
+  const id = z.enum(["audio", "transcripcion", "color", "hyperframes"]).parse(c.req.param("id"));
+  const [suyo, ...antes] = APROBAR[id];
+  const anterior = antes.reduce((a, b) => (fecha(b) > fecha(a) ? b : a));
+  const pasos = leerPasos(raiz).pasos, i = pasos.findIndex((p) => p.id === id);
+  if (pasos[i].estado === "desactualizado" || pasos.slice(0, i).some((p) => p.estado !== "aprobado"))
+    return c.json({ error: "primero aprobá los pasos anteriores y rehacé este" }, 409);
+  if (!fecha(suyo) || fecha(suyo) < fecha(anterior)) return c.json({ error: `${suyo} es más viejo que ${anterior}: rehacé este paso` }, 409);
+  // Una pasada que falló en build.py deja una voz nueva sin reel armado: vale solo la que terminó (anotó la fecha de su voz).
+  if (id === "hyperframes" && valores("hyperframes").voz_ms !== Math.round(fecha(suyo))) return c.json({ error: "la última pasada a HyperFrames no terminó: pasalo de nuevo" }, 409);
+  const v = valores("audio");
+  // Solo lo que eligió la Mesa (con números válidos): lo que vino por chat puede no decir qué valores usó.
+  const ultimo = id === "audio" && Limpieza.safeParse({ original: v.preset === "original", reduccion: v.reduccion_db, retoque: v.retoque ?? 1 });
+  anotarPaso(raiz, id, { estado: "aprobado", que: "aprobado" });
+  if (ultimo && ultimo.success) reemplazar(ULTIMO, JSON.stringify({ ...ultimos(), [values.marca!]: ultimo.data }, null, 2) + "\n");
+  return c.json({ ok: true });
+});
+
+// Paso 6 Pasar a HyperFrames: la plantilla de la marca en <video>/reel/, la voz cortada con su color y la transcripción oficial.
+const REEL = "reel";
+app.post("/api/hyperframes", (c) => {
+  for (const n of ["radio.mp4", "radio.json"]) if (!existsSync(enTrabajo(n))) return c.json({ error: `falta trabajo/${n}: armá la versión radio (Paso 4)` }, 409);
+  const reel = ruta(raiz, REEL, { escribir: true }), nueva = !existsSync(reel);
+  // Un reel nuevo se arma entero en .mesa/ y pasa a reel/ recién cuando build.py terminó bien: si algo falla o se cancela,
+  // no queda un reel/ con el contenido de ejemplo de la plantilla. El temporal se arma desde su carpeta y no con ruta():
+  // si alguien dejó ahí un enlace (a la carpeta del video, por ejemplo), rmSync borra el enlace y no lo que apunta.
+  const copia = join(ruta(raiz, "trabajo/.mesa", { escribir: true }), REEL);
+  const base = nueva ? `trabajo/.mesa/${REEL}` : REEL;
+  const color = existsSync(enTrabajo("color.cube"));
+  // «Pasarlo de nuevo» sin cambios en el corte ni en el color no vuelve a codificar minutos de video.
+  const vozAlDia = !nueva && valores("hyperframes").color === color && fecha(`${REEL}/assets/clips/voz.mp4`) >= Math.max(fecha("trabajo/radio.mp4"), fecha("trabajo/color.cube"));
+  const etapas = [...(nueva ? ["Copiando la plantilla"] : []), ...(vozAlDia ? [] : [color ? "Aplicando el color (un solo encode)" : "Copiando la voz"]), "Armando el reel"];
+  mkdirSync(dirname(copia), { recursive: true });
+  const ok = empezar("hyperframes", etapas, S, async (etapa) => {
+    let i = 0;
+    if (nueva) {
+      rmSync(copia, { recursive: true, force: true });
+      const fuera = [".hyperframes", ".*-cache", ".thumbnails", "renders", "portadas", "assets/clips", "assets/transcript.json"].flatMap((x) => ["--exclude", x]);
+      await etapa(i++, ["rsync", "-a", ...fuera, `${marca.plantilla}/`, `${copia}/`]);
+      for (const d of ["assets/clips", "portadas"]) mkdirSync(join(copia, d), { recursive: true });
+      const nombre = basename(raiz).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "reel";
+      reemplazar(join(copia, "meta.json"), JSON.stringify({ id: nombre, name: nombre }) + "\n");
+      const pkg = JSON.parse(readFileSync(join(copia, "package.json"), "utf8"));
+      reemplazar(join(copia, "package.json"), JSON.stringify({ ...pkg, name: nombre }, null, 2) + "\n");
+    }
+    const dest = ruta(raiz, base, { escribir: true });
+    if (!vozAlDia) {
+      const [voz, tmp] = [`${base}/assets/clips/voz.mp4`, `${base}/assets/clips/.voz.mp4`].map((r) => ruta(raiz, r, { escribir: true }));
+      mkdirSync(dirname(voz), { recursive: true });
+      // ffmpeg corre en trabajo/: el filtro nombra color.cube sin la ruta de la carpeta (que podría traer «:» o «,»).
+      const vf = "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le,lut3d=file=color.cube:interp=trilinear,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+      await etapa(i++, ["ffmpeg", "-v", "error", "-y", "-i", enTrabajo("radio.mp4"),
+        ...(color ? ["-vf", vf, "-c:v", "libx264", "-crf", "14", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] : ["-c:v", "copy"]),
+        "-c:a", "copy", "-movflags", "+faststart", tmp], [0], ruta(raiz, "trabajo"));
+      renameSync(tmp, voz);
+    }
+    const dur = await duracionDe(enTrabajo("radio.mp4")); // la misma que voz.mp4: mismos cuadros, audio copiado
+    const transcripcion = palabras(JSON.parse(readFileSync(enTrabajo("radio.json"), "utf8")));
+    escribirArchivo(raiz, `${base}/assets/transcript.json`, JSON.stringify(transcripcion) + "\n");
+    escribirArchivo(raiz, `${base}/build.py`, contenido(readFileSync(join(dest, "build.py"), "utf8"), dur, nueva, transcripcion.length > 0));
+    // Corre código de reel/ (build.py y, en la vista previa, los scripts de su package.json): a propósito, es el proyecto
+    // HyperFrames del video, el mismo que se corre por chat. Abrí con la Mesa solo carpetas tuyas.
+    await etapa(i, ["python3", "build.py"], [0], dest);
+    if (nueva) renameSync(copia, reel);
+    anotarPaso(raiz, "hyperframes", { estado: "cambiado", valores: { voz_s: Math.round(dur * 100) / 100, voz_ms: Math.round(fecha(`${REEL}/assets/clips/voz.mp4`)), color }, que: `pasó a HyperFrames (${minutos(dur)}${color ? ", con color" : ", sin color"})` });
+  });
+  return arrancado(c, ok);
+});
+
+// La vista previa de HyperFrames queda corriendo aparte (--background); la CLI reusa la que ya corre para este reel.
+// Se lee su salida hasta encontrar la dirección: el servidor que queda en segundo plano puede mantener abierta la salida.
+let abriendo: Promise<string> | undefined; // dos clics seguidos esperan la misma
+const abrirVista = async (reel: string) => {
+  // «npm run dev» usa la versión de HyperFrames que fija la plantilla en su package.json.
+  const p = Bun.spawn(["npm", "run", "dev", "--", "--background", "--no-open", "--json"], { cwd: reel, stdout: "pipe", stderr: "pipe" });
+  const URL_VISTA = /http:\/\/(?:localhost|127\.0\.0\.1):\d+[^\s"']*/;
+  let texto = "", hallada = () => {};
+  const encontrada = new Promise<void>((r) => (hallada = r));
+  const leer = async (s: ReadableStream<Uint8Array>) => {
+    const d = new TextDecoder();
+    for await (const t of s) { texto += d.decode(t, { stream: true }); if (URL_VISTA.test(texto)) return hallada(); }
+  };
+  await Promise.race([encontrada, Promise.all([leer(p.stdout), leer(p.stderr)]), Bun.sleep(120_000)]); // la dirección, el fin o 2 min
+  const url = texto.match(URL_VISTA)?.[0];
+  if (!url) { p.kill(); throw new Error(texto.trim().split("\n").slice(-2).join(" ") || "la vista previa no respondió en 2 minutos"); }
+  return url;
+};
+app.post("/api/hyperframes/vista", async (c) => {
+  const reel = ruta(raiz, REEL);
+  if (!existsSync(join(reel, "index.html"))) return c.json({ error: "primero pasalo a HyperFrames" }, 409);
+  try {
+    return c.json({ url: await (abriendo ??= abrirVista(reel).finally(() => (abriendo = undefined))) });
+  } catch (e) {
+    return c.json({ error: `no pude abrir la vista previa: ${(e as Error).message}` }, 500);
+  }
+});
+
+app.post("/api/cancelar", (c) => c.json({ ok: cancelar() }));
+
+app.post("/api/cortes/aprobar", (c) => {
+  const cortes = cortesActuales();
+  const hecha = leerPasos(raiz).pasos.find((p) => p.id === "cortes")?.valores?.radio;
+  if (!cortes || hecha !== linea1(cortes.tramos) || !existsSync(enTrabajo("radio.mp4")))
+    return c.json({ error: "primero armá la versión radio con los cortes de ahora" }, 409);
+  anotarPaso(raiz, "cortes", { estado: "aprobado", que: `aprobó la versión radio (${queda(cortes.tramos)})` });
+  return c.json({ ok: true });
+});
+
+// Avisa a la página cada vez que cambia algo en trabajo/ (lo escriba Claude o la Mesa).
+// macOS manda una ráfaga de eventos mientras se escribe un archivo: se juntan en un solo aviso.
+const oyentes = new Set<() => void>();
+let espera: Timer | undefined;
+const avisar = () => {
+  clearTimeout(espera);
+  espera = setTimeout(() => oyentes.forEach((o) => o()), 150);
+};
+// .mesa/ es de la Mesa (temporales, cuadros, onda): no cambia nada que se vea, y un render lo escribe sin parar.
+if (existsSync(join(raiz, "crudos"))) watch(join(raiz, "crudos"), avisar); // una toma nueva aparece sola en el Paso 1
+watch(join(raiz, "trabajo"), { recursive: true }, (_, n) => { if (!n?.startsWith(".mesa")) avisar(); }).on("error", (e) => console.error(`dejé de vigilar trabajo/: ${e.message}`));
+avisos.add(avisar); // el avance de un proceso también, con la misma pausa: ffmpeg escribe muchas líneas por segundo
+app.get("/api/eventos", (c) =>
+  streamSSE(c, async (s) => {
+    const avisar = () => void s.writeSSE({ event: "cambio", data: "" });
+    oyentes.add(avisar);
+    s.onAbort(() => void oyentes.delete(avisar));
+    await s.writeSSE({ event: "hola", data: "" }); // sin un primer envío el navegador no da la conexión por abierta
+    while (!s.aborted) await s.sleep(25_000).then(() => s.writeSSE({ event: "latido", data: "" }));
+  }),
+);
+
+const web = resolve(import.meta.dir, "../dist/web");
+app.use("/*", async (c, next) => {
+  await next();
+  if (!c.req.path.startsWith("/assets/")) c.header("Cache-Control", "no-cache"); // la página siempre trae el build nuevo
+});
+app.use("/*", serveStatic({ root: web }));
+app.get("/*", serveStatic({ path: join(web, "index.html") }));
+
+Bun.serve({ hostname: "127.0.0.1", port: PUERTO, fetch: app.fetch, idleTimeout: 0 });
+const url = `http://127.0.0.1:${DEV ? 5199 : PUERTO}/`;
+console.log(`ionCM Mesa · ${basename(raiz)} (${marca.nombre}) → ${url}`);
+if (!DEV && !process.env.MESA_NO_ABRIR) Bun.spawn(["open", url]);
