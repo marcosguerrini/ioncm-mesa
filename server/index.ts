@@ -274,6 +274,32 @@ app.put("/api/color", async (c) => {
 });
 
 // Paso 3 Transcripción
+// Looks propios: un color completo guardado con nombre, para cualquier video. Viven con la configuración, fuera del repo
+// y de la carpeta del video; solo los escriben estas dos rutas.
+const LOOKS_PROPIOS = join(CONFIG, "looks.json");
+const LookPropio = z.object({ nombre: z.string().trim().min(1).max(40), valores: Color });
+// Cada look se valida solo: uno que ya no se entiende (lo editaron a mano, o cambió la lista de looks) no se muestra,
+// pero se conserva al escribir. Un archivo ilegible frena la escritura (409) en vez de pisarlo.
+const looksCrudos = (): unknown[] => {
+  if (!existsSync(LOOKS_PROPIOS)) return [];
+  let d: unknown;
+  try { d = JSON.parse(readFileSync(LOOKS_PROPIOS, "utf8")); } catch { d = undefined; }
+  if (!Array.isArray(d)) throw new ArchivoMal(`${LOOKS_PROPIOS} no es una lista de looks: arreglalo o borralo`);
+  return d;
+};
+const validos = (l: unknown[]) => l.flatMap((x) => { const r = LookPropio.safeParse(x); return r.success ? [r.data] : []; });
+const nombre = (x: unknown) => (x as { nombre?: unknown } | null)?.nombre;
+const escribirLooks = (l: unknown[]) => { mkdirSync(CONFIG, { recursive: true }); reemplazar(LOOKS_PROPIOS, JSON.stringify(l, null, 2) + "\n"); return validos(l); };
+app.get("/api/looks", (c) => c.json(validos(looksCrudos())));
+app.post("/api/looks", async (c) => {
+  const nuevo = LookPropio.parse(await c.req.json());
+  // Mismo nombre: se reemplaza en su lugar; si no, va al final.
+  const lista: unknown[] = looksCrudos(), i = lista.findIndex((l) => nombre(l) === nuevo.nombre);
+  if (i >= 0) lista[i] = nuevo; else lista.push(nuevo);
+  return c.json(escribirLooks(lista));
+});
+app.delete("/api/looks/:nombre", (c) => c.json(escribirLooks(looksCrudos().filter((l) => nombre(l) !== c.req.param("nombre")))));
+
 app.post("/api/transcripcion", (c) => {
   if (!existsSync(enTrabajo("tomas.mp4"))) return c.json({ error: "falta trabajo/tomas.mp4 (Paso 2)" }, 409);
   // A un temporal: cancelado a mitad, tomas.json (con lo que corregiste a mano) queda como estaba.
@@ -317,16 +343,22 @@ app.put("/api/transcripcion/palabra", async (c) => {
 // que el del paso anterior.
 const fecha = (rel: string) => statSync(ruta(raiz, rel), { throwIfNoEntry: false })?.mtimeMs ?? 0; // relativo a la carpeta del video
 const APROBAR = {
+  tomas: ["trabajo/tomas-original.mp4"],
   audio: ["trabajo/tomas.mp4", "trabajo/tomas-original.mp4"], transcripcion: ["trabajo/tomas.json", "trabajo/tomas.mp4"],
   color: ["trabajo/color.cube", "trabajo/radio.mp4"], hyperframes: ["reel/assets/clips/voz.mp4", "trabajo/radio.mp4", "trabajo/color.cube"],
 } as const;
 app.post("/api/pasos/:id/aprobar", (c) => {
-  const id = z.enum(["audio", "transcripcion", "color", "hyperframes"]).parse(c.req.param("id"));
-  const [suyo, ...antes] = APROBAR[id];
-  const anterior = antes.reduce((a, b) => (fecha(b) > fecha(a) ? b : a));
+  const id = z.enum(["tomas", "audio", "transcripcion", "color", "hyperframes"]).parse(c.req.param("id"));
+  let [suyo, ...antes]: string[] = [...APROBAR[id]];
+  // Tomas preparadas por chat sin la Mesa: solo hay tomas.mp4 (con la voz ya limpia).
+  if (id === "tomas" && !fecha(suyo)) suyo = "trabajo/tomas.mp4";
+  const anterior = antes.length ? antes.reduce((a, b) => (fecha(b) > fecha(a) ? b : a)) : suyo;
   const pasos = leerPasos(raiz).pasos, i = pasos.findIndex((p) => p.id === id);
   if (pasos[i].estado === "desactualizado" || pasos.slice(0, i).some((p) => p.estado !== "aprobado"))
     return c.json({ error: "primero aprobá los pasos anteriores y rehacé este" }, 409);
+  const t = valores("tomas") as { orden?: string[]; inicios?: number[] };
+  if (id === "tomas" && (t.orden?.join("\n") !== orden().join("\n") || t.inicios?.length !== t.orden.length))
+    return c.json({ error: "las tomas no están preparadas en este orden: preparalas de nuevo" }, 409);
   if (!fecha(suyo) || fecha(suyo) < fecha(anterior)) return c.json({ error: `${suyo} es más viejo que ${anterior}: rehacé este paso` }, 409);
   // Una pasada que falló en build.py deja una voz nueva sin reel armado: vale solo la que terminó (anotó la fecha de su voz).
   if (id === "hyperframes" && valores("hyperframes").voz_ms !== Math.round(fecha(suyo))) return c.json({ error: "la última pasada a HyperFrames no terminó: pasalo de nuevo" }, 409);

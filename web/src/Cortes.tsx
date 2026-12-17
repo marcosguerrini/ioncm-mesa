@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, Scissors } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, Redo2, Scissors, Undo2, X } from "lucide-react";
 
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
+import { siguiente } from "./Pasos";
 import { Proceso, Resultado } from "./Proceso";
 import { aRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, moverBorde, palabraQueda, POR_SEGUNDO, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
 
 type Paso = Proyecto["pasos"][number];
 type Datos = { palabras: Palabra[]; cortes: { tramos: Tramo[]; motivos: Motivo[] } | null; dur: number };
 type Borde = { i: number; lado: 0 | 1 };
+type Estado = { tramos: Tramo[]; motivos: Motivo[] };
 /** Lo que va a cortes.txt, para saber si lo que llega del archivo es distinto de lo que hay en pantalla. */
 const firma = (c: { tramos: Tramo[]; motivos: Motivo[] }) => [linea1(c.tramos), ...c.motivos.map((m) => `${linea1([[m.a, m.b]])} ${m.texto}`)].join("\n");
 type Modo = "corte" | "todo" | "radio"; // qué se escucha: las tomas salteando lo que sale, las tomas enteras o radio.mp4
@@ -42,7 +44,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
       const fin = d.palabras.length ? Math.min(d.palabras.at(-1)!.end + 0.5, d.dur || Infinity) : d.dur; // sin palabras, queda todo
       const c = d.cortes ?? { tramos: [[0, fin]] as Tramo[], motivos: [] };
       // Lo que acaba de guardar la Mesa vuelve igual: solo un cambio de afuera suelta el borde elegido.
-      if (firma(c) !== firma(enPantalla.current)) { setTramos(c.tramos); setMotivos(c.motivos); setSel(undefined); }
+      if (firma(c) !== firma(enPantalla.current)) { setTramos(c.tramos); setMotivos(c.motivos); setSel(undefined); atras.current = []; adelante.current = []; }
     }, (e) => setFalla(e.message));
   }, []);
   const version = `${ms.get("cortes.txt")}-${ms.get("tomas.json")}`;
@@ -54,11 +56,30 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   const salen = useMemo(() => huecos(tramos, total), [tramos, total]);
   const motivo = (a: number, b: number) => motivos.find((m) => m.a < b && m.b > a)?.texto;
 
+  /** Deshacer y rehacer: lo que hizo la Mesa en esta pantalla. Un cambio de afuera (Claude por chat) vacía el historial. */
+  const atras = useRef<Estado[]>([]);
+  const adelante = useRef<Estado[]>([]);
+
   /** Cambia los tramos en pantalla al instante y los guarda en cortes.txt un momento después. */
   const cambiar = useCallback((nuevos: Tramo[], nuevo?: Motivo) => {
     if (!nuevos.length) return setFalla("Tiene que quedar al menos una palabra.");
+    atras.current = [...atras.current.slice(-99), enPantalla.current];
+    adelante.current = [];
+    poner(nuevos, motivosPara(nuevos, total, motivos, nuevo));
+  }, [total, motivos]); // poner solo usa refs, setters y leer, que no cambian
+  const volver = (de: typeof atras, a: typeof atras) => {
+    const e = de.current.at(-1);
+    if (!e) return;
+    de.current = de.current.slice(0, -1);
+    a.current = [...a.current, enPantalla.current];
+    poner(e.tramos, e.motivos);
+  };
+  const deshacer = () => volver(atras, adelante);
+  const rehacer = () => volver(adelante, atras);
+  const recuperar = (a: number, b: number) => cambiar(sumar(tramos, a, b));
+
+  function poner(nuevos: Tramo[], m: Motivo[]) {
     if (nuevos.length !== enPantalla.current.tramos.length) setSel(undefined); // los índices de los bordes cambiaron
-    const m = motivosPara(nuevos, total, motivos, nuevo);
     setTramos(nuevos);
     setMotivos(m);
     clearTimeout(guardando.current);
@@ -67,7 +88,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
         .then(() => setFalla(undefined), (e) => setFalla(`No pude guardar cortes.txt: ${e.message}`))
         .finally(() => { guardando.current = undefined; leer(); });
     }, 350);
-  }, [total, motivos, leer]);
+  }
 
   /** Saca o recupera la palabra i; con Mayús, todas desde la última que se tocó. Lo decide la palabra tocada. */
   const ultimaTocada = useRef<number>(undefined);
@@ -116,7 +137,9 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
   tecla.current = (e) => {
     const el = e.target as HTMLElement;
-    if (e.metaKey || e.ctrlKey || e.altKey || el.closest("input, textarea, select")) return;
+    if (el.closest("input, textarea, select")) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? rehacer() : deshacer(); }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const d = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1);
     if (e.key === " ") alternar(); // también con una palabra enfocada: no la saca
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") sel ? empujar(d) : pasoCuadro(d);
@@ -157,16 +180,22 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
             Queda <span className="cifras text-[22px] text-papel">{minutos(queda)}</span> de <span className="cifras text-papel">{minutos(total)}</span> en {tramos.length} tramos.
           </p>
           <div className="flex min-h-0 flex-col">
-            <h2 className="mb-1 text-[13px] font-semibold text-gris">Lo que sale ({salen.length})</h2>
+            <div className="mb-1 flex items-center gap-1">
+              <h2 className="mr-auto text-[13px] font-semibold text-gris">Lo que sale ({salen.length})</h2>
+              <button onClick={deshacer} disabled={!atras.current.length} title="Deshacer (⌘Z)" aria-label="Deshacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Undo2 size={16} /></button>
+              <button onClick={rehacer} disabled={!adelante.current.length} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Redo2 size={16} /></button>
+            </div>
             <ol className="min-h-0 overflow-y-auto pr-1">
               {salen.map(([a, b]) => {
                 const m = motivo(a, b);
                 return (
-                  <li key={a}>
-                    <button onClick={() => { pausar(); ir(Math.max(0, a - 1.5)); }} className="grid w-full grid-cols-[104px_1fr] gap-3 border-t border-raya py-2 text-left text-[14px] hover:bg-tira">
+                  <li key={a} className="group flex items-stretch border-t border-raya hover:bg-tira">
+                    <button onClick={() => { pausar(); ir(Math.max(0, a - 1.5)); }} className="grid flex-1 grid-cols-[104px_1fr] gap-3 py-2 text-left text-[14px]">
                       <span className="cifras text-[12.5px] leading-6 text-gris">{seg(a)}–{seg(b)}</span>
                       <span className={m ? "text-papel/90" : "text-gris"}>{m ?? `pausa de ${seg(b - a)} s`}</span>
                     </button>
+                    <button onClick={() => recuperar(a, b)} title="Quitar este corte (vuelve ese tramo)" aria-label={`Quitar el corte ${seg(a)}–${seg(b)}`}
+                      className="px-2 text-gris opacity-40 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><X size={15} /></button>
                   </li>
                 );
               })}
@@ -213,7 +242,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
       {/* Abajo, de borde a borde: la onda con los tramos y la transcripción */}
       <Linea
         picos={picos} total={total} tramos={tramos} motivo={motivo} t={modo === "radio" ? undefined : t}
-        sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar}
+        sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar} recuperar={recuperar}
       />
       <Texto palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} />
     </main>
@@ -298,7 +327,7 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
           <p className="text-[15px]"><b className="text-lapiz">Aprobado.</b> <span className="text-gris">Si cambiás un corte, vuelve a quedar para aprobar.</span></p>
         ) : (
           <>
-            <button disabled={!radioAlDia || corriendo || advertencias.length > 0} onClick={() => pedir("/api/cortes/aprobar")}
+            <button disabled={!radioAlDia || corriendo || advertencias.length > 0} onClick={() => { setError(undefined); api("/api/cortes/aprobar", { method: "POST" }).then(() => siguiente(proyecto, proyecto.pasos.findIndex((p) => p.id === "cortes")), (e) => setError(e.message)); }}
               className="rounded-[3px] bg-papel px-4 py-2.5 text-[15px] font-semibold text-base hover:bg-white disabled:bg-cuadro disabled:text-gris">
               Aprobar la versión radio
             </button>
@@ -311,10 +340,10 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
 }
 
 /** La onda de todo el video: lo que sale, oscuro y tachado con lápiz; los bordes de cada tramo se arrastran. */
-function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar }: {
+function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar }: {
   picos: number[]; total: number; tramos: Tramo[]; motivo: (a: number, b: number) => string | undefined; t?: number;
   sel?: Borde; elegir: (b?: Borde) => void; ir: (t: number) => void; advertencias: { texto: string; t: number }[];
-  cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void;
+  cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void; recuperar: (a: number, b: number) => void;
 }) {
   const caja = useRef<HTMLDivElement>(null);
   const lienzo = useRef<HTMLCanvasElement>(null);
@@ -376,10 +405,16 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
       >
         <canvas ref={lienzo} className="absolute inset-0 h-full w-full opacity-80" />
         {huecos(ver, total).map(([a, b]) => (
-          <div key={a} title={motivo(a, b) ?? "pausa"} className="absolute inset-y-0 bg-tira/80" style={{ left: pct(a), width: pct(b - a) }}>
+          <div key={a} title={motivo(a, b) ?? "pausa"} className="group absolute inset-y-0 bg-tira/80" style={{ left: pct(a), width: pct(b - a) }}>
             <svg aria-hidden className="tachar absolute inset-0 h-full w-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 100 10">
               <path d="M0 5.6 L100 4.4" stroke="var(--color-lapiz)" strokeWidth={2.4} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
             </svg>
+            {!arrastre && (
+              <button onClick={() => recuperar(a, b)} title="Quitar este corte" aria-label={`Quitar el corte ${reloj(a)}–${reloj(b)}`}
+                className="absolute top-1 left-1/2 z-10 grid size-5 -translate-x-1/2 place-items-center rounded-full bg-base text-papel opacity-0 ring-1 ring-raya-fuerte group-hover:opacity-100 focus-visible:opacity-100">
+                <X size={12} />
+              </button>
+            )}
           </div>
         ))}
         {marca && Math.abs(marca[1] - marca[0]) >= 0.1 && (

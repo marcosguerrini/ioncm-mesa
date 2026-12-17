@@ -1,4 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Redo2, Undo2, X } from "lucide-react";
 
 import { api, json } from "./api";
 import { colorear, curva, hornear, LOOKS, N, NEUTRO, RANGOS, sanear, type Color as Valores } from "./lut";
@@ -129,7 +130,9 @@ function Curvas({ puntos, cambiar }: { puntos: [number, number][]; cambiar: (p: 
     p[tomado] = [borde ? p[tomado][0] : Math.min(max - 0.02, Math.max(min + 0.02, x)), y];
     cambiar(p);
   };
+  const sacar = (i: number) => { if (i && i < puntos.length - 1) cambiar(puntos.filter((_, j) => j !== i)); }; // los extremos quedan
   const sumar = (e: React.PointerEvent) => {
+    if (e.button !== 0) return; // el clic derecho saca, no suma
     const [x] = lugar(e);
     const i = puntos.findIndex((q) => q[0] > x);
     if (i <= 0 || x - puntos[i - 1][0] < 0.03 || puntos[i][0] - x < 0.03 || puntos.length >= 16) return;
@@ -146,8 +149,8 @@ function Curvas({ puntos, cambiar }: { puntos: [number, number][]; cambiar: (p: 
       <path d={camino} fill="none" className="stroke-papel" strokeWidth={1.5} />
       {puntos.map(([x, y], i) => (
         <circle key={i} cx={x * L} cy={(1 - y) * L} r={5} className="cursor-grab fill-base stroke-papel" strokeWidth={1.5}
-          onPointerDown={(e) => { e.stopPropagation(); setTomado(i); caja.current!.setPointerCapture(e.pointerId); }}
-          onDoubleClick={() => i && i < puntos.length - 1 && cambiar(puntos.filter((_, j) => j !== i))} />
+          onPointerDown={(e) => { e.stopPropagation(); if (e.button) return; setTomado(i); caja.current!.setPointerCapture(e.pointerId); }}
+          onDoubleClick={() => sacar(i)} onContextMenu={(e) => { e.preventDefault(); sacar(i); }} />
       ))}
     </svg>
   );
@@ -165,7 +168,10 @@ const AJUSTES = [
 /** Muestra del look sobre colores de prueba: piel, cielo, verde, sombra y luz. */
 const MUESTRA: [number, number, number][] = [[0.85, 0.62, 0.5], [0.45, 0.62, 0.85], [0.4, 0.6, 0.3], [0.15, 0.13, 0.12], [0.92, 0.9, 0.86]];
 const hex = (c: number[]) => `rgb(${c.map((x) => Math.round(x * 255)).join(",")})`;
-const MUESTRAS = Object.fromEntries(LOOKS.map((l) => [l.id, MUESTRA.map((c) => hex(colorear({ ...NEUTRO, lut: l.id })(c)))]));
+const muestra = (v: Valores) => MUESTRA.map((c) => hex(colorear(v)(c)));
+const MUESTRAS = Object.fromEntries(LOOKS.map((l) => [l.id, muestra({ ...NEUTRO, lut: l.id })]));
+type Propio = { nombre: string; valores: Valores };
+const igual = (a: Valores, b: Valores) => JSON.stringify(a) === JSON.stringify(b);
 
 export function Color(props: Props) {
   const { paso, proyecto } = props;
@@ -181,7 +187,14 @@ export function Color(props: Props) {
   // Solo cuenta la respuesta del último guardado: una vieja que llega tarde no habilita aprobar ni muestra un error que ya no vale.
   const guardando = useRef<Timer>(undefined);
   const ultimo = useRef(0), enVuelo = useRef(false);
-  const cambiar = (x: Valores) => {
+  // Deshacer y rehacer: cambios seguidos (arrastrar una barra o un punto) cuentan como uno solo.
+  const atras = useRef<Valores[]>([]), adelante = useRef<Valores[]>([]), ultimoCambio = useRef(0);
+  const cambiar = (x: Valores, historia = true) => {
+    if (historia) {
+      if (Date.now() - ultimoCambio.current > 600) atras.current = [...atras.current.slice(-99), v];
+      ultimoCambio.current = Date.now();
+      adelante.current = [];
+    }
     setV(x);
     setEstado("guardando");
     clearTimeout(guardando.current);
@@ -193,7 +206,39 @@ export function Color(props: Props) {
   };
   // Lo que escriba Claude por chat se ve en las barras, salvo mientras guardás lo tuyo.
   const delServidor = JSON.stringify(paso.valores ?? null);
-  useEffect(() => { if (!enVuelo.current) setV(sanear(paso.valores)); }, [delServidor]);
+  useEffect(() => {
+    if (enVuelo.current) return;
+    const x = sanear(paso.valores);
+    if (!igual(x, v)) { setV(x); atras.current = []; adelante.current = []; } // un cambio de afuera vacía el historial
+  }, [delServidor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const volver = (de: typeof atras, a: typeof atras) => {
+    const x = de.current.at(-1);
+    if (!x) return;
+    de.current = de.current.slice(0, -1);
+    a.current = [...a.current, v];
+    ultimoCambio.current = 0;
+    cambiar(x, false);
+  };
+  const deshacer = () => volver(atras, adelante), rehacer = () => volver(adelante, atras);
+  const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
+  tecla.current = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest("input[type=text], textarea")) return;
+    e.preventDefault();
+    if (e.shiftKey) rehacer(); else deshacer();
+  };
+  useEffect(() => { const f = (e: KeyboardEvent) => tecla.current!(e); addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
+
+  // Looks propios (de todos los videos): pestaña «Míos».
+  const [propios, setPropios] = useState<Propio[]>([]);
+  const [pestana, setPestana] = useState<"mesa" | "mios">("mesa");
+  const [nombre, setNombre] = useState<string>(); // definido: se está escribiendo el nombre del look nuevo
+  const [errorLook, setErrorLook] = useState<string>();
+  useEffect(() => { api<Propio[]>("/api/looks").then(setPropios, (e) => setErrorLook(e.message)); }, []);
+  const guardarLook = () => {
+    if (!nombre?.trim()) return;
+    api<Propio[]>("/api/looks", json("POST", { nombre: nombre.trim(), valores: v })).then((l) => { setPropios(l); setNombre(undefined); setErrorLook(undefined); setPestana("mios"); }, (e) => setErrorLook(e.message));
+  };
+  const borrarLook = (n: string) => api<Propio[]>(`/api/looks/${encodeURIComponent(n)}`, { method: "DELETE" }).then(setPropios, (e) => setErrorLook(e.message));
 
   const fuente = ms.has("radio.mp4") ? "radio.mp4" : "tomas.mp4";
   const cubo = ms.get("color.cube");
@@ -229,6 +274,17 @@ export function Color(props: Props) {
       </>}
     >
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1">
+        <div className="flex items-center gap-1">
+          <div role="tablist" aria-label="Looks" className="mr-auto flex rounded-[3px] bg-tira p-0.5 text-[13px]">
+            {([["mesa", `De la Mesa (${LOOKS.length})`], ["mios", `Míos (${propios.length})`]] as const).map(([k, txt]) => (
+              <button key={k} role="tab" aria-selected={pestana === k} onClick={() => setPestana(k)}
+                className={`rounded-[2px] px-3 py-1 transition-colors ${pestana === k ? "bg-cuadro-vivo text-papel" : "text-gris hover:text-papel"}`}>{txt}</button>
+            ))}
+          </div>
+          <button onClick={deshacer} disabled={!atras.current.length} title="Deshacer (⌘Z)" aria-label="Deshacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Undo2 size={16} /></button>
+          <button onClick={rehacer} disabled={!adelante.current.length} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Redo2 size={16} /></button>
+        </div>
+        {pestana === "mesa" ? (
         <div role="radiogroup" aria-label="Look" className="grid grid-cols-3 gap-1.5">
           {LOOKS.map((l) => {
             const activo = v.lut === l.id;
@@ -241,7 +297,37 @@ export function Color(props: Props) {
             );
           })}
         </div>
-        <p className="-mt-2 text-[14px] text-gris">{LOOKS.find((l) => l.id === v.lut)?.explica}</p>
+        ) : propios.length ? (
+          <div role="radiogroup" aria-label="Mis looks" className="grid grid-cols-3 gap-1.5">
+            {propios.map((l) => {
+              const activo = igual(sanear(l.valores), v);
+              return (
+                <div key={l.nombre} className={`group relative rounded-[3px] transition-colors ${activo ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
+                  <button role="radio" aria-checked={activo} onClick={() => cambiar(sanear(l.valores))} className="flex w-full flex-col gap-1.5 p-2 text-left">
+                    <span className="flex h-3.5 overflow-hidden rounded-[2px]">{muestra(sanear(l.valores)).map((c, i) => <span key={i} className="flex-1" style={{ background: c }} />)}</span>
+                    <span className="truncate pr-4 text-[13px] leading-tight">{l.nombre}</span>
+                  </button>
+                  <button onClick={() => borrarLook(l.nombre)} title="Borrar este look" aria-label={`Borrar el look ${l.nombre}`}
+                    className="absolute right-1 bottom-1.5 p-0.5 text-gris opacity-0 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><X size={13} /></button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[14px] text-gris">Todavía no guardaste looks. Ajustá el color a tu gusto y tocá «Guardar como look»: queda acá para cualquier video.</p>
+        )}
+        {nombre === undefined ? (
+          <button onClick={() => setNombre("")} className="-mt-2 self-start text-[13px] text-gris underline decoration-raya-fuerte underline-offset-4 hover:text-papel">Guardar como look</button>
+        ) : (
+          <form onSubmit={(e) => { e.preventDefault(); guardarLook(); }} className="-mt-2 flex items-center gap-2">
+            <input autoFocus type="text" maxLength={40} value={nombre} onChange={(e) => setNombre(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setNombre(undefined)}
+              placeholder="Nombre del look" aria-label="Nombre del look" className="min-w-0 flex-1 rounded-[3px] border border-raya-fuerte bg-base px-2.5 py-1 text-[14px] text-papel placeholder:text-tenue focus:border-papel focus:outline-none" />
+            <button type="submit" disabled={!nombre.trim()} className="rounded-[3px] bg-papel px-3 py-1 text-[13px] font-semibold text-base hover:bg-white disabled:opacity-40">Guardar</button>
+            <button type="button" onClick={() => setNombre(undefined)} className="text-[13px] text-gris hover:text-papel">Cancelar</button>
+          </form>
+        )}
+        {errorLook && <p role="alert" className="-mt-2 text-[13px] text-lapiz">{errorLook}</p>}
+        {pestana === "mesa" && <p className="-mt-2 text-[14px] text-gris">{LOOKS.find((l) => l.id === v.lut)?.explica}</p>}
 
         <Deslizador nombre="Intensidad del look" valor={`${Math.round(v.intensidad * 100)} %`} min={0} max={1} paso={0.01} x={v.intensidad} cambiar={(x) => poner({ intensidad: x })} />
         {AJUSTES.map((a) => (
@@ -255,7 +341,7 @@ export function Color(props: Props) {
             <button onClick={() => poner({ curvas: NEUTRO.curvas })} className="text-[12px] text-gris hover:text-papel">recta</button>
           </h2>
           <Curvas puntos={v.curvas} cambiar={(curvas) => poner({ curvas })} />
-          <p className="text-[12px] text-tenue">Clic para sumar un punto, arrastrar para moverlo, doble clic para sacarlo.</p>
+          <p className="text-[12px] text-tenue">Clic para sumar un punto y arrastrar para moverlo. Para sacarlo: doble clic o clic derecho sobre el punto. ⌘Z deshace.</p>
         </div>
       </div>
     </Marco>

@@ -129,6 +129,9 @@ export function Accion({ paso, proyecto, titulo, explica, boton, primario, hacer
 }
 
 /** Tu OK del paso. `listo`: su archivo está al día con el del paso anterior. */
+/** Aprobado un paso, la Mesa pasa sola al que sigue. */
+export const siguiente = (proyecto: Proyecto, i: number) => { const p = proyecto.pasos[i + 1]; if (p) location.hash = p.id; };
+
 export function Aprobar({ paso, proyecto, que, listo, nota }: { paso: Paso; proyecto: Proyecto; que: string; listo: boolean; nota: string }) {
   const [error, setError] = useState<string>();
   const i = proyecto.pasos.findIndex((p) => p.id === paso.id);
@@ -138,7 +141,7 @@ export function Aprobar({ paso, proyecto, que, listo, nota }: { paso: Paso; proy
     return <p className="border-t border-raya pt-4 text-[15px]"><b className="text-lapiz">Aprobado.</b> <span className="text-gris">Si lo cambiás, vuelve a quedar para aprobar.</span></p>;
   return (
     <div className="flex flex-col gap-2 border-t border-raya pt-4">
-      <button disabled={!listo || !enOrden} onClick={() => api(`/api/pasos/${paso.id}/aprobar`, { method: "POST" }).then(() => setError(undefined), (e) => setError(e.message))}
+      <button disabled={!listo || !enOrden} onClick={() => api(`/api/pasos/${paso.id}/aprobar`, { method: "POST" }).then(() => { setError(undefined); siguiente(proyecto, i); }, (e) => setError(e.message))}
         className="rounded-[3px] bg-papel px-4 py-2.5 text-[15px] font-semibold text-base hover:bg-white disabled:bg-cuadro disabled:text-gris">
         {que}
       </button>
@@ -173,7 +176,8 @@ export function Tomas(props: Props) {
   const por = new Map(datos.tomas.map((t) => [t.nombre, t]));
   const { orden } = datos;
   const fuera = datos.tomas.filter((t) => !orden.includes(t.nombre));
-  const preparadas = v.inicios?.length === orden.length && v.orden?.join("\n") === orden.join("\n") && ms.has("tomas-original.mp4");
+  // Preparadas en este orden: por la Mesa (tomas-original.mp4) o por chat (solo tomas.mp4, con la voz ya limpia).
+  const preparadas = v.inicios?.length === orden.length && v.orden?.join("\n") === orden.join("\n") && (ms.has("tomas-original.mp4") || ms.has("tomas.mp4"));
   let total = 0;
   const sumados = orden.map((n) => (total += por.get(n)!.dur) - por.get(n)!.dur);
   const inicios = preparadas ? v.inicios! : sumados;
@@ -188,7 +192,7 @@ export function Tomas(props: Props) {
   return (
     <Marco {...props}
       video={<Reproductor video={video} src={url(ms, archivo)} />}
-      acciones={
+      acciones={<>
         <Accion paso={paso} proyecto={proyecto} titulo="Preparar" primario={!preparadas} boton={preparadas ? "Prepararlas de nuevo" : "Preparar las tomas"}
           hacer={() => api("/api/tomas/preparar", { method: "POST" })}
           explica={<>
@@ -196,7 +200,8 @@ export function Tomas(props: Props) {
             {despues && <span className="mt-1.5 block">Audio, transcripción y cortes quedan desactualizados hasta rehacerlos.</span>}
           </>}
         />
-      }
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar las tomas" listo={preparadas} nota={preparadas ? "Después sigue el audio." : "Se aprueba después de prepararlas en este orden."} />
+      </>}
     >
       <p className="text-[15px] text-gris">
         <span className="cifras text-[22px] text-papel">{reloj(total).slice(0, -3)}</span> en {orden.length} {orden.length === 1 ? "toma" : "tomas"}
