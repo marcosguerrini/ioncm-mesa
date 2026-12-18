@@ -4,11 +4,11 @@ import { X } from "lucide-react";
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
 
-type Item = { carpeta: string; nombre: string; marca: string; reciente: boolean; actual: boolean; pasos: { nombre: string; estado: string }[] };
+type Item = { carpeta: string; nombre: string; marca: string; reciente: boolean; actual: boolean; pasos: { nombre: string; estado: string; sobra?: boolean }[] };
 
 /** En qué anda un proyecto: el primer paso sin aprobar. */
 function enQue(p: Item["pasos"]) {
-  const i = p.findIndex((x) => x.estado !== "aprobado");
+  const i = p.findIndex((x) => x.estado !== "aprobado" && !x.sobra);
   if (i < 0) return "Todo aprobado";
   if (i === 0 && p[0].estado === "pendiente") return "Sin empezar";
   return `Paso ${i + 1} · ${p[i].nombre}${p[i].estado === "desactualizado" ? " (desactualizado)" : ""}`;

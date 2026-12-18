@@ -42,3 +42,13 @@ test("igualar una toma va antes del look; sin corrección, la toma queda como el
   colorear(v, 1)(c).forEach((x, i) => expect(x).toBeCloseTo(colorear(v)(antes)[i], 6));
   expect(sanear({ tomas: [{ exposicion: 9, temperatura: "x" }] }).tomas).toEqual([{ exposicion: 0, temperatura: 0 }]);
 });
+
+test("tramos de color: tomas y partes se combinan, una parte posterior gana", async () => {
+  const { tramosDeColor } = await import("./lut");
+  const t = tramosDeColor(10, [[[0, 4]], [[4, 10]]], [[[2, 6]], [[5, 7]]]);
+  expect(t).toEqual([
+    { desde: 0, hasta: 2, toma: 0, parte: -1 }, { desde: 2, hasta: 4, toma: 0, parte: 0 }, { desde: 4, hasta: 5, toma: 1, parte: 0 },
+    { desde: 5, hasta: 7, toma: 1, parte: 1 }, { desde: 7, hasta: 10, toma: 1, parte: -1 },
+  ]);
+  expect(tramosDeColor(10, [], [])).toEqual([{ desde: 0, hasta: 10, toma: -1, parte: -1 }]);
+});

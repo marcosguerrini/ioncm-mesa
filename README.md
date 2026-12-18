@@ -2,12 +2,12 @@
 
 Mesa de edición visual para reels hechos con Claude. Va entre las tomas crudas y HyperFrames: en vez de pedir cada ajuste por chat, revisás y retocás cada paso mirando el video, y cuando está listo pasa a la plantilla de tu marca para los gráficos.
 
-1. **Tomas:** orden, HDR del iPhone a SDR, 30 fps.
-2. **Audio:** limpieza de voz con barras y comparación A/B de 10 s contra el original.
-3. **Transcripción:** palabra por palabra (Parakeet, local), con las correcciones de nombres de la marca.
-4. **Cortes:** tocando palabras o arrastrando sobre la onda; arma la versión radio y verifica que ningún corte se coma una palabra (1.ª aprobación).
-5. **Color:** 12 looks, temperatura, exposición, contraste, saturación y curva, en vivo; lo que ves es lo que sale.
-6. **HyperFrames:** copia la plantilla de la marca, aplica el color en un solo encode, deja la transcripción oficial y abre la vista previa (2.ª aprobación).
+1. **Tomas:** orden, HDR del iPhone a SDR, 30 fps. Ahí se elige qué audio usa el video (voz, música y voz, o sin audio: entonces Audio y Transcripción no hacen falta) y se le puede sacar el audio a una toma.
+2. **Audio:** limpieza de voz con barras y comparación A/B de 10 s contra el original; «Original» para conservar la música, «Sin audio» para que salga mudo.
+3. **Transcripción:** palabra por palabra (Parakeet, local), con las correcciones de nombres de la marca. Un video sin voz sigue sin transcribir.
+4. **Cortes:** tocando palabras o arrastrando sobre la onda. También silenciar un tramo (queda la imagen), y partir, mover y duplicar pedazos para cambiar el orden. Arma la versión radio y verifica que ningún corte se coma una palabra (1.ª aprobación).
+5. **Color:** 12 looks, temperatura, exposición, contraste, saturación y curva, en vivo; lo que ves es lo que sale. Cada pedazo de Cortes, o una parte de un pedazo, puede llevar su propio look (por ejemplo, el arranque en blanco y negro).
+6. **HyperFrames:** copia la plantilla de la marca, aplica el color y los silencios en un solo encode, deja la transcripción oficial y abre la vista previa (2.ª aprobación).
 
 Claude hace el trabajo inicial y deja su propuesta en cada paso; vos aceptás o cambiás. Todo es local: escucha solo en `127.0.0.1`, no sube nada a internet y no toca las tomas originales (`crudos/`).
 

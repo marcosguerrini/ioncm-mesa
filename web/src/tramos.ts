@@ -12,8 +12,62 @@ export const linea1 = (t: Tramo[]) => t.map(([a, b]) => `${r3(a)}-${r3(b)}`).joi
 /** 46,6 → «0:47» */
 export const minutos = (t: number) => { const s = Math.round(t); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 export const duracion = (t: Tramo[]) => t.reduce((n, [a, b]) => n + b - a, 0);
-/** Un tiempo de las tomas llevado al de radio.mp4, que solo tiene lo que queda. */
-export const aRadio = (t: Tramo[], x: number) => t.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, x) - a), 0);
+/** Un tiempo de las tomas llevado al de radio.mp4, que solo tiene lo que queda. `t` va en el orden en que suena (ver
+ *  `secuencia`): si x está en un pedazo, cuenta su primera vez; en un hueco, donde empieza el primer pedazo que sigue a x en
+ *  las tomas (con todo en orden, lo mismo que sumar lo que queda antes de x); después del último, el final. */
+export function aRadio(t: Tramo[], x: number) {
+  let n = 0, sigue: [number, number] | undefined; // [inicio en las tomas, inicio en la radio] del pedazo más cercano después de x
+  for (const [a, b] of t) {
+    if (a <= x && x <= b) return n + x - a;
+    if (a > x && (!sigue || a < sigue[0])) sigue = [a, n];
+    n += b - a;
+  }
+  return sigue ? sigue[1] : n;
+}
+/** Dónde suena en radio.mp4 un rango [a, b] de las tomas: uno por cada pedazo de `t` que lo toca (un pedazo repetido, dos). */
+export function enRadio(t: Tramo[], [a, b]: Tramo): Tramo[] {
+  const out: Tramo[] = [];
+  let n = 0;
+  for (const [x, y] of t) {
+    const [desde, hasta] = [Math.max(a, x), Math.min(b, y)];
+    if (hasta - desde > CUADRO / 2) {
+      const r: Tramo = [r3(n + desde - x), r3(n + hasta - x)];
+      if (out.length && r[0] - out.at(-1)![1] < CUADRO) out.at(-1)![1] = r[1]; else out.push(r);
+    }
+    n += y - x;
+  }
+  return out;
+}
+
+/** Los tramos en el orden en que suenan. `orden`: los pedazos (en el tiempo de las tomas) en el orden elegido en Cortes,
+ *  que puede repetir uno (duplicado). De cada pedazo suena lo que queda de él; lo que queda y ningún pedazo cubre (un
+ *  tramo recuperado después) va detrás del pedazo que lo precede en el video. Sin orden, el del video. */
+export function secuencia(t: Tramo[], orden?: Tramo[] | null): Tramo[] {
+  if (!orden?.length) return t;
+  const out: Tramo[] = [];
+  for (const [a, b] of orden) for (const [x, y] of t) {
+    const [desde, hasta] = [Math.max(a, x), Math.min(b, y)];
+    if (hasta - desde > CUADRO / 2) out.push([r3(desde), r3(hasta)]);
+  }
+  const sueltos = orden.reduce((n, [a, b]) => quitar(n, a, b), t);
+  for (const s of sueltos) {
+    let i = -1;
+    out.forEach(([, b], k) => { if (b <= s[0] + CUADRO && (i < 0 || b >= out[i][1])) i = k; });
+    out.splice(i + 1, 0, s);
+  }
+  return out;
+}
+/** Junta los pedazos seguidos que también son seguidos en el video: lo que de verdad hay que cortar y pegar. */
+export function unir(t: Tramo[]): Tramo[] {
+  const out: Tramo[] = [];
+  for (const [a, b] of t) if (out.length && Math.abs(a - out.at(-1)![1]) < CUADRO / 2) out.at(-1)![1] = b; else out.push([a, b]);
+  return out;
+}
+/** ¿Suenan en el orden del video, sin repetir? Entonces alcanza con cortar.sh. */
+export const enOrden = (t: Tramo[]) => t.every((x, i) => !i || t[i - 1][1] <= x[0] + CUADRO / 2);
+/** Parte el pedazo que tiene a x en dos (para mover o duplicar solo una parte). */
+export const partir = (t: Tramo[], x: number): Tramo[] =>
+  t.flatMap(([a, b]): Tramo[] => (a + CUADRO < x && x < b - CUADRO ? [[a, r3(x)], [r3(x), b]] : [[a, b]]));
 /** Lo opuesto: un tiempo de radio.mp4 llevado al de las tomas. */
 export function deRadio(t: Tramo[], x: number) {
   let n = 0;

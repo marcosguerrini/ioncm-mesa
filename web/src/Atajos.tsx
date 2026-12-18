@@ -13,7 +13,7 @@ const MESA: Fila[] = [
   ["?", "Esta ayuda"],
 ];
 const PASOS: Record<string, { titulo: string; filas: Fila[] }> = {
-  tomas: { titulo: "Tomas", filas: [["↑ ↓ en cada toma", "Cambiar el orden; × la saca del video"], ["⌘Z  ⇧⌘Z", "Deshacer y rehacer el orden"]] },
+  tomas: { titulo: "Tomas", filas: [["↑ ↓ en cada toma", "Cambiar el orden; × la saca del video"], ["Altavoz en cada toma", "Sacarle el audio a esa toma (la imagen queda)"], ["⌘Z  ⇧⌘Z", "Deshacer y rehacer el orden"]] },
   audio: { titulo: "Audio", filas: [["Soltar una barra", "Prueba 10 s con ese ajuste"], ["A  B", "Escuchar sin limpiar o limpia"]] },
   transcripcion: { titulo: "Transcripción", filas: [["Clic en una palabra", "Escucharla y corregirla"], ["⌘Z  ⇧⌘Z", "Deshacer y rehacer una corrección"]] },
   cortes: {
@@ -21,7 +21,10 @@ const PASOS: Record<string, { titulo: string; filas: Fila[] }> = {
     filas: [
       ["Clic en una palabra", "Sacarla o recuperarla"],
       ["⇧ + clic", "Todo desde la última palabra que tocaste"],
-      ["Arrastrar sobre la onda", "Cortar ese tramo"],
+      ["Arrastrar sobre la onda", "Cortar ese tramo (o silenciarlo, con S)"],
+      ["S", "Arrastrar sobre la onda corta o silencia"],
+      ["P", "Partir en dos el pedazo del cabezal (en la tira «Orden»)"],
+      ["Arrastrar un pedazo", "Moverlo de lugar en la tira «Orden» (o Alt ← →); «Duplicar» suma una copia"],
       ["Clic o arrastre en la regla", "Mover el video"],
       ["Arrastrar un borde", "Mover el corte; elegido, ← → lo mueven de a un cuadro"],
       ["/", "Escuchar el corte más cercano: 2 s antes y 2 s después"],
@@ -32,7 +35,7 @@ const PASOS: Record<string, { titulo: string; filas: Fila[] }> = {
       ["⌘Z  ⇧⌘Z", "Deshacer y rehacer"],
     ],
   },
-  color: { titulo: "Color", filas: [["Doble clic en una barra", "Volverla a cero"], ["Clic en la curva", "Sumar un punto; doble clic o clic derecho lo saca"], ["⌘Z  ⇧⌘Z", "Deshacer y rehacer"]] },
+  color: { titulo: "Color", filas: [["Tocar un pedazo de la tira", "Darle su look (P parte el pedazo en el cabezal)"], ["Doble clic en una barra", "Volverla a cero"], ["Clic en la curva", "Sumar un punto; doble clic o clic derecho lo saca"], ["⌘Z  ⇧⌘Z", "Deshacer y rehacer"]] },
   hyperframes: { titulo: "HyperFrames", filas: [] },
 };
 

@@ -31,11 +31,16 @@ test("sin palabras: VOZ = None, y vuelve a la toma de voz cuando hay", () => {
   expect(contenido(porChat, 4, false, true)).toContain("VOZ = None  # sin subtítulos");
 });
 
-test("el filtro de color cambia de LUT en el primer cuadro de cada toma", () => {
+test("el filtro de color prende cada LUT solo en sus cuadros", () => {
   expect(filtroColor()).toContain("lut3d=file=color.cube:interp=trilinear,");
-  const f = filtroColor([90, 300]);
-  expect(f).toContain("lut3d=file=color-1.cube:interp=trilinear:enable='lt(n,90)'");
-  expect(f).toContain("lut3d=file=color-2.cube:interp=trilinear:enable='gte(n,90)*lt(n,300)'");
-  expect(f).toContain("lut3d=file=color-3.cube:interp=trilinear:enable='gte(n,300)'");
-  expect(f.indexOf("format=rgb48le")).toBeLessThan(f.indexOf("color-1.cube"));
+  const f = filtroColor([{ archivo: ".mesa/a.cube", desde: 0, hasta: 90 }, { archivo: ".mesa/b.cube", desde: 90, hasta: 300 }, { archivo: ".mesa/a.cube", desde: 300, hasta: 400 }]);
+  expect(f).toContain("lut3d=file=.mesa/a.cube:interp=trilinear:enable='between(n,0,89)+between(n,300,399)'");
+  expect(f).toContain("lut3d=file=.mesa/b.cube:interp=trilinear:enable='between(n,90,299)'");
+  expect(f.indexOf("format=rgb48le")).toBeLessThan(f.indexOf("a.cube"));
+});
+
+test("al cambiar el largo de la voz, el pase del cierre va al final nuevo; los otros quedan", () => {
+  const py = "TOMAS = [\n    ('a', 'assets/clips/voz.mp4', 0.0, 51.30),\n]\nPASES = [12.5, 51.30]  # cierre\n";
+  expect(contenido(py, 54.33, false)).toContain("PASES = [12.5, 54.33]  # cierre");
+  expect(contenido(py.replace("51.30]", "40.00]"), 54.33, false)).toContain("PASES = [12.5, 40.00]");
 });

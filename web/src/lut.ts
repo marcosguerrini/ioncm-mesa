@@ -7,7 +7,11 @@ export type Color = {
   temperatura: number; exposicion: number; contraste: number; saturacion: number; // −1–1, EV −2–2, 0.5–1.5, 0–2
   curvas: [number, number][]; // curva general, puntos 0–1 de izquierda a derecha
   tomas: Ajuste[]; // igualar las tomas antes del look: uno por toma, en el orden del video (vacío: ninguna se toca)
+  partes: Parte[]; // partes del video con otro look (en el tiempo de las tomas); fuera de ellas, el de arriba
 };
+/** Una parte del video con su propio look: de `a` a `b` segundos de las tomas. Lo demás (ajustes, curva) es el de todo el video. */
+export type Parte = { a: number; b: number; lut: string; intensidad: number };
+export const MAX_PARTES = 24;
 /** La corrección propia de una toma: se aplica antes del look, para que todas queden parejas. */
 export type Ajuste = { exposicion: number; temperatura: number };
 export const SIN_AJUSTE: Ajuste = { exposicion: 0, temperatura: 0 };
@@ -18,7 +22,7 @@ export const igualadas = (v: Color) => v.tomas.some((a) => a.exposicion || a.tem
 /** Rango de cada ajuste: lo usan las barras y la validación del servidor. */
 export const RANGOS = { temperatura: { min: -1, max: 1 }, exposicion: { min: -2, max: 2 }, contraste: { min: 0.5, max: 1.5 }, saturacion: { min: 0, max: 2 } } as const;
 
-export const NEUTRO: Color = { lut: "neutro", intensidad: 1, temperatura: 0, exposicion: 0, contraste: 1, saturacion: 1, curvas: [[0, 0], [1, 1]], tomas: [] };
+export const NEUTRO: Color = { lut: "neutro", intensidad: 1, temperatura: 0, exposicion: 0, contraste: 1, saturacion: 1, curvas: [[0, 0], [1, 1]], tomas: [], partes: [] };
 export const N = 33;
 
 /** Receta de un look. Todo es opcional: sin nada, deja el color igual. */
@@ -62,6 +66,11 @@ export function sanear(x: unknown): Color {
       const n = (k: keyof Ajuste) => (typeof q[k] === "number" && q[k] >= RANGOS[k].min && q[k] <= RANGOS[k].max ? q[k] : 0);
       return { exposicion: n("exposicion"), temperatura: n("temperatura") };
     }) : [],
+    partes: Array.isArray(o.partes) ? o.partes.flatMap((x) => {
+      const q = (x ?? {}) as Record<string, unknown>;
+      const ok = typeof q.a === "number" && typeof q.b === "number" && q.a >= 0 && q.b > q.a && LOOKS.some((l) => l.id === q.lut) && typeof q.intensidad === "number" && q.intensidad >= 0 && q.intensidad <= 1;
+      return ok ? [{ a: q.a as number, b: q.b as number, lut: q.lut as string, intensidad: q.intensidad as number }] : [];
+    }).slice(0, MAX_PARTES) : [],
   };
 }
 
@@ -144,4 +153,22 @@ export function aCube(t: Float32Array, n = N): string {
   const filas = [`TITLE "ionCM Mesa"`, `LUT_3D_SIZE ${n}`];
   for (let i = 0; i < t.length; i += 3) filas.push(`${t[i].toFixed(6)} ${t[i + 1].toFixed(6)} ${t[i + 2].toFixed(6)}`);
   return filas.join("\n") + "\n";
+}
+
+/** El color de una parte: su look y su intensidad sobre los ajustes de todo el video. */
+export const conParte = (v: Color, p?: Parte): Color => (p ? { ...v, lut: p.lut, intensidad: p.intensidad } : v);
+
+/** Qué color va en cada momento de radio.mp4: tramos [desde, hasta) con su toma (−1: ninguna corrección propia) y su parte
+ *  (−1: el look de todo el video). `tomas` y `partes`: dónde suena cada una en radio.mp4 (una parte posterior gana). */
+export function tramosDeColor(total: number, tomas: [number, number][][], partes: [number, number][][]) {
+  const cortes = [...new Set([0, total, ...[...tomas, ...partes].flat(2)].filter((x) => x >= 0 && x <= total))].sort((a, b) => a - b);
+  const en = (r: [number, number][][], x: number, ultima = false) => { let k = -1; r.forEach((q, i) => { if ((k < 0 || ultima) && q.some(([a, b]) => a <= x && x < b)) k = i; }); return k; };
+  const out: { desde: number; hasta: number; toma: number; parte: number }[] = [];
+  for (let i = 0; i + 1 < cortes.length; i++) {
+    const [desde, hasta] = [cortes[i], cortes[i + 1]], m = (desde + hasta) / 2;
+    const toma = tomas.length ? Math.max(0, en(tomas, m)) : -1, parte = en(partes, m, true);
+    const prev = out.at(-1);
+    if (prev && prev.toma === toma && prev.parte === parte) prev.hasta = hasta; else out.push({ desde, hasta, toma, parte });
+  }
+  return out;
 }

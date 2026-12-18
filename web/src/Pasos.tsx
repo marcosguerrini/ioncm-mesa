@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowDown, ArrowUp, Pause, Play, Plus, Redo2, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Pause, Play, Plus, Redo2, Undo2, Volume2, VolumeX, X } from "lucide-react";
 
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
 import { Controles } from "./Cortes";
 import { Proceso, Resultado } from "./Proceso";
-import { aRadio, CUADRO, type Palabra } from "./tramos";
+import { aRadio, CUADRO, type Palabra, type Tramo } from "./tramos";
 import { alternar, JKL, transporte } from "./transporte";
 
 type Paso = Proyecto["pasos"][number];
@@ -19,8 +19,8 @@ export const url = (ms: Map<string, number>, n?: string) => (n && ms.has(n) ? `/
 
 /** Las tres columnas de un paso: el trabajo a la izquierda, el video al centro y, a la derecha, la propuesta de Claude
  *  con las acciones abajo. */
-export function Marco({ paso, indice, proyecto, video, acciones, children }: Props & { video: ReactNode; acciones: ReactNode; children: ReactNode }) {
-  return (
+export function Marco({ paso, indice, proyecto, video, acciones, children, pie }: Props & { video: ReactNode; acciones: ReactNode; children: ReactNode; pie?: ReactNode }) {
+  return (<>
     <main className="grid min-h-0 flex-1 grid-cols-[minmax(340px,1fr)_fit-content(30%)_minmax(320px,1fr)] gap-8 px-6 pt-5 pb-5">
       <section className="flex min-h-0 flex-col gap-4">
         <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
@@ -28,6 +28,12 @@ export function Marco({ paso, indice, proyecto, video, acciones, children }: Pro
           <span className="pb-1.5 text-[14px] text-gris bajo:hidden">Paso {indice + 1} de {proyecto.pasos.length}</span>
         </div>
         <p className="max-w-[62ch] text-[15px] text-gris">{paso.hace}</p>
+        {paso.sobra && (
+          <p role="status" className="max-w-[62ch] border-l-2 border-raya-fuerte pl-3 text-[14px] text-gris">
+            <b className="font-semibold text-papel">No hace falta.</b> En el Paso 1 elegiste «Sin audio»: el video sale mudo y no frena a los otros pasos.
+            {paso.id === "transcripcion" ? " Si querés cortar por palabras, podés transcribir igual." : " Para usar el audio, cambialo en el Paso 1."}
+          </p>
+        )}
         {children}
       </section>
       {video}
@@ -44,7 +50,8 @@ export function Marco({ paso, indice, proyecto, video, acciones, children }: Pro
         <div className="mt-auto flex shrink-0 flex-col gap-4">{acciones}</div>
       </aside>
     </main>
-  );
+    {pie}
+  </>);
 }
 
 /** El video del paso con los controles de la Mesa: espacio, ← → de a un cuadro (⇧ diez), J/K/L y una barra de tiempo.
@@ -135,25 +142,42 @@ export function inicios(proyecto: Proyecto, enRadio = false): number[] {
   const t = (proyecto.pasos.find((p) => p.id === "tomas")?.valores ?? {}) as { inicios?: number[] | null };
   if (!t.inicios) return [];
   if (!enRadio) return t.inicios;
+  const radio = sonando(proyecto);
+  return radio ? t.inicios.map((x) => aRadio(radio, x)) : [];
+}
+/** Lo que suena en la radio.mp4 de ahora, en su orden (la línea «radio» de pasos.json); sin versión radio, undefined. */
+export function sonando(proyecto: Proyecto): Tramo[] | undefined {
   const radio = (proyecto.pasos.find((p) => p.id === "cortes")?.valores ?? {}).radio;
-  if (typeof radio !== "string" || !radio) return [];
-  return t.inicios.map((x) => aRadio(radio.split(",").map((r) => r.split("-").map(Number) as [number, number]), x));
+  return typeof radio === "string" && radio ? radio.split(",").map((r) => r.split("-").map(Number) as Tramo) : undefined;
 }
 
+/** ¿Qué audio usa el video? Se elige en el Paso 1 y orienta Audio y Transcripción. */
+export type ModoAudio = "voz" | "mixto" | "sin";
+export const modoAudio = (p: Proyecto): ModoAudio => {
+  const a = (p.pasos.find((x) => x.id === "tomas")?.valores ?? {}).audio;
+  return a === "mixto" || a === "sin" ? a : "voz";
+};
+const MODOS: { id: ModoAudio; nombre: string; explica: string }[] = [
+  { id: "voz", nombre: "Voz", explica: "Se habla: se limpia la voz y se transcribe, como siempre." },
+  { id: "mixto", nombre: "Música y voz", explica: "Música con algún momento hablado: queda el audio original (la limpieza se come la música) y en Cortes silenciás lo que no va." },
+  { id: "sin", nombre: "Sin audio", explica: "Sale mudo, sin limpiar ni transcribir: la música va en HyperFrames. En Cortes se corta mirando la onda." },
+];
+
 /** Deshacer y rehacer de una pantalla: los botones y ⌘Z / ⇧⌘Z (salvo escribiendo un texto). */
-export function Historial({ puede, deshacer, rehacer }: { puede: [boolean, boolean]; deshacer: () => void; rehacer: () => void }) {
+export function Historial({ puede, deshacer, rehacer, teclas = true }: { puede: [boolean, boolean]; deshacer: () => void; rehacer: () => void; teclas?: boolean }) {
   const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
   tecla.current = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest("input[type=text], input:not([type]), textarea")) return;
+    if (!teclas || !(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest("input[type=text], input:not([type]), textarea")) return;
     e.preventDefault();
     if (e.shiftKey) rehacer(); else deshacer();
   };
   useEffect(() => { const f = (e: KeyboardEvent) => tecla.current!(e); addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
-  const b = "rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30";
+  // Con su nombre y al lado del resumen de lo que se edita: se lee como «deshacer el último cambio de esto».
+  const b = "inline-flex items-center gap-1 rounded-[3px] px-1.5 py-1 text-[12.5px] text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30";
   return (
-    <span className="flex">
-      <button onClick={deshacer} disabled={!puede[0]} title="Deshacer (⌘Z)" aria-label="Deshacer" className={b}><Undo2 size={16} /></button>
-      <button onClick={rehacer} disabled={!puede[1]} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className={b}><Redo2 size={16} /></button>
+    <span role="group" aria-label="Cambios" className="flex shrink-0">
+      <button onClick={deshacer} disabled={!puede[0]} title="Deshacer el último cambio (⌘Z)" className={b}><Undo2 size={14} />Deshacer</button>
+      <button onClick={rehacer} disabled={!puede[1]} title="Rehacer (⇧⌘Z)" className={b}><Redo2 size={14} />Rehacer</button>
     </span>
   );
 }
@@ -195,7 +219,7 @@ export const siguiente = (proyecto: Proyecto, i: number) => { const p = proyecto
 export function Aprobar({ paso, proyecto, que, listo, nota, rehacer }: { paso: Paso; proyecto: Proyecto; que: string; listo: boolean; nota: string; rehacer: string }) {
   const [error, setError] = useState<string>();
   const i = proyecto.pasos.findIndex((p) => p.id === paso.id);
-  const antes = proyecto.pasos.slice(0, i).filter((p) => p.estado !== "aprobado");
+  const antes = proyecto.pasos.slice(0, i).filter((p) => p.estado !== "aprobado" && !p.sobra);
   const enOrden = paso.estado !== "desactualizado" && !antes.length;
   if (!enOrden) nota = antes.length ? `Se aprueba después de ${antes.map((p) => p.nombre).join(", ")}.` : `Cambió un paso anterior: tocá «${rehacer}» y después aprobalo.`;
   if (paso.estado === "aprobado")
@@ -226,7 +250,16 @@ export function Tomas(props: Props) {
   const [falla, setFalla] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
   const atras = useRef<string[][]>([]), adelante = useRef<string[][]>([]);
-  const v = (paso.valores ?? {}) as { orden?: string[]; inicios?: number[] | null };
+  const v = (paso.valores ?? {}) as { orden?: string[]; inicios?: number[] | null; mudas?: string[] };
+  const modo = modoAudio(proyecto);
+  const [mudas, setMudas] = useState<string[]>(v.mudas ?? []);
+  useEffect(() => setMudas(v.mudas ?? []), [JSON.stringify(v.mudas)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const silenciar = (n: string) => {
+    const m = mudas.includes(n) ? mudas.filter((x) => x !== n) : [...mudas, n];
+    setMudas(m);
+    api("/api/tomas/mudas", json("PUT", { mudas: m })).then(() => setFalla(undefined), (e) => setFalla(`No pude guardar el audio de la toma: ${e.message}`));
+  };
+  const elegirModo = (audio: ModoAudio) => api("/api/tomas/audio", json("PUT", { audio })).then(() => setFalla(undefined), (e) => setFalla(`No pude guardarlo: ${e.message}`));
   const clave = JSON.stringify(v.orden);
   const hay = proyecto.crudos.join("\n"); // un video nuevo en crudos/ también relee
   useEffect(() => { api<{ tomas: Toma[]; orden: string[] }>("/api/tomas").then(setDatos, (e) => setFalla(e.message)); }, [clave, hay]);
@@ -280,6 +313,16 @@ export function Tomas(props: Props) {
         </p>
         <Historial puede={[atras.current.length > 0, adelante.current.length > 0]} deshacer={() => volver(atras, adelante)} rehacer={() => volver(adelante, atras)} />
       </div>
+      <section aria-label="Audio del video" className="flex flex-col gap-2">
+        <h2 className="text-[13px] font-semibold text-gris">¿Qué audio usa este video?</h2>
+        <div role="radiogroup" aria-label="Audio del video" className="grid grid-cols-3 gap-1 rounded-[3px] bg-tira p-1">
+          {MODOS.map((m) => (
+            <button key={m.id} role="radio" aria-checked={modo === m.id} onClick={() => elegirModo(m.id)}
+              className={`rounded-[2px] px-2 py-1.5 text-[14px] transition-colors ${modo === m.id ? "bg-papel font-semibold text-base" : "text-gris hover:bg-cuadro hover:text-papel"}`}>{m.nombre}</button>
+          ))}
+        </div>
+        <p className="text-[13px] text-gris">{MODOS.find((m) => m.id === modo)!.explica}</p>
+      </section>
       <ol className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-1">
         {orden.map((n, i) => (
           <li key={n} className="grid grid-cols-[54px_1fr_auto] items-center gap-3.5 rounded-[3px] bg-cuadro p-2 pr-2.5">
@@ -293,9 +336,17 @@ export function Tomas(props: Props) {
               </p>
               <p className="text-[13px] text-gris">
                 dura <span className="cifras text-papel">{reloj(por.get(n)!.dur)}</span> · empieza en <span className="cifras text-papel">{reloj(inicios[i])}</span>
+                {modo !== "sin" && mudas.includes(n) && <span className="text-lapiz"> · sin audio</span>}
               </p>
             </div>
             <div className="flex">
+              {modo !== "sin" && (
+                <button onClick={() => silenciar(n)} aria-pressed={mudas.includes(n)} aria-label={`Audio de ${n}`}
+                  title={mudas.includes(n) ? "Esta toma sale sin audio: tocá para devolvérselo" : "Sacarle el audio a esta toma (la imagen queda)"}
+                  className={`grid size-8 place-items-center rounded-[3px] transition-colors hover:bg-cuadro-vivo ${mudas.includes(n) ? "text-lapiz" : "text-gris hover:text-papel"}`}>
+                  {mudas.includes(n) ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                </button>
+              )}
               <Icono etiqueta="Subir" disabled={!i} onClick={() => mover(i, -1)}><ArrowUp size={16} /></Icono>
               <Icono etiqueta="Bajar" disabled={i === orden.length - 1} onClick={() => mover(i, 1)}><ArrowDown size={16} /></Icono>
               <Icono etiqueta="Sacar del video" disabled={orden.length === 1} onClick={() => guardar(orden.filter((x) => x !== n))}><X size={16} /></Icono>
@@ -338,16 +389,18 @@ function Icono({ etiqueta, children, ...resto }: { etiqueta: string; children: R
 
 // ——— Paso 2 Audio ———
 
-type Limpieza = { original: boolean; reduccion: number; retoque: number };
+type Limpieza = { original: boolean; sin?: boolean; reduccion: number; retoque: number };
 const PRESETS = [
   { id: "original", nombre: "Original", l: { original: true, reduccion: 0, retoque: 0 }, explica: "El audio tal como se grabó, sin tocar." },
   { id: "suave", nombre: "Suave", l: { original: false, reduccion: 12, retoque: 1 }, explica: "Baja el ruido hasta 12 dB y pule la voz: queda algo del ambiente." },
   { id: "fuerte", nombre: "Fuerte", l: { original: false, reduccion: 100, retoque: 1 }, explica: "Saca todo el ruido que puede y pule la voz: queda la voz sola." },
+  { id: "sin", nombre: "Sin audio", l: { original: true, sin: true, reduccion: 0, retoque: 0 }, explica: "El video sale sin sonido, para ponerle música en HyperFrames. tomas.mp4 guarda el audio original nivelado: en Cortes la onda sirve para cortar." },
 ] as const;
 const DB = [0, 3, 6, 9, 12, 15, 18, 24, 30, 40, 50, 70, 100]; // la barra va más fina donde más se nota
 const cerca = (db: number) => DB.reduce((m, x, i) => (Math.abs(x - db) < Math.abs(DB[m] - db) ? i : m), 0);
-const mismo = (a: Limpieza, b: Limpieza) => a.original === b.original && (a.original || (a.reduccion === b.reduccion && a.retoque === b.retoque));
+const mismo = (a: Limpieza, b: Limpieza) => !!a.sin === !!b.sin && a.original === b.original && (a.original || (a.reduccion === b.reduccion && a.retoque === b.retoque));
 const cual = (l: Limpieza) => PRESETS.find((p) => mismo(p.l, l));
+const fuerte = PRESETS.find((p) => p.id === "fuerte")!.l;
 const pct = (r: number) => `${Math.round(r * 100)} %`;
 type Prueba = { desde: number; reduccion: number; retoque: number; ms: number };
 
@@ -358,10 +411,13 @@ export function Audio(props: Props) {
   const v = (paso.valores ?? {}) as { preset?: string | null; reduccion_db?: number; retoque?: number };
   // Sin tomas-original.mp4, tomas.mp4 lo armó preparar.sh por chat: siempre con la limpieza fuerte.
   // preset sin números: lo escribió Claude por chat («suave», «fuerte», «original»).
-  const aplicada: Limpieza | undefined = v.preset !== "original" && typeof v.reduccion_db === "number" ? { original: false, reduccion: v.reduccion_db, retoque: v.retoque ?? 1 }
-    : PRESETS.find((p) => p.id === v.preset)?.l ?? (!hayOriginal && ms.has("tomas.mp4") ? PRESETS[2].l : undefined);
+  const aplicada: Limpieza | undefined = v.preset !== "original" && v.preset !== "sin" && typeof v.reduccion_db === "number" ? { original: false, reduccion: v.reduccion_db, retoque: v.retoque ?? 1 }
+    : PRESETS.find((p) => p.id === v.preset)?.l ?? (!hayOriginal && ms.has("tomas.mp4") ? fuerte : undefined);
   const propuesta = PRESETS.find((p) => paso.propuesta?.toLowerCase().startsWith(p.id));
-  const [l, setL] = useState<Limpieza>(aplicada ?? propuesta?.l ?? PRESETS[2].l);
+  // Lo que eligió en el Paso 1: sin audio, o música (que la limpieza se comería), parte del audio original.
+  const modo = modoAudio(proyecto);
+  const porModo = PRESETS.find((p) => p.id === (modo === "sin" ? "sin" : modo === "mixto" ? "original" : ""))?.l;
+  const [l, setL] = useState<Limpieza>(aplicada ?? porModo ?? propuesta?.l ?? fuerte);
   const video = useRef<HTMLVideoElement>(null);
   const alDia = ms.has("tomas.mp4") && ms.get("tomas.mp4")! >= (ms.get("tomas-original.mp4") ?? 0);
   const igual = (a?: Limpieza) => !!a && mismo(a, l);
@@ -369,7 +425,7 @@ export function Audio(props: Props) {
   const [ultima, setUltima] = useState<Limpieza | null>(null);
   useEffect(() => { api<Limpieza | null>("/api/audio/ultimo").then(setUltima, () => setUltima(null)); }, [paso.estado]);
   const enPreset = ultima && cual(ultima);
-  const opciones = [...PRESETS, ...(ultima && !enPreset ? [{ id: "ultima", nombre: "Última", l: ultima, explica: `La última que aprobaste en ${proyecto.marca}: ${ultima.original ? "el audio original" : `${ultima.reduccion} dB de reducción y ${pct(ultima.retoque)} de retoque`}.` }] : [])];
+  const opciones = [...PRESETS, ...(ultima && !enPreset ? [{ id: "ultima", nombre: "Última", l: ultima, explica: `La última que aprobaste en ${proyecto.marca}: ${ultima.sin ? "sin audio" : ultima.original ? "el audio original" : `${ultima.reduccion} dB de reducción y ${pct(ultima.retoque)} de retoque`}.` }] : [])];
   const preset = opciones.find((p) => mismo(p.l, l));
 
   // A/B: se pide al soltar una barra, 10 s alrededor de donde está el video.
@@ -396,27 +452,40 @@ export function Audio(props: Props) {
     if (!corriendo && enEspera.current) { probar(enEspera.current); enEspera.current = undefined; }
   }, [corriendo, proyecto.proceso?.desde]);
 
+  // Sin audio (Paso 1): el reel sale mudo igual, no hay nada que limpiar ni elegir acá.
+  if (paso.sobra)
+    return (
+      <Marco {...props} video={<Reproductor video={video} src={url(ms, ms.has("tomas.mp4") ? "tomas.mp4" : "tomas-original.mp4")} marcas={inicios(proyecto)} />}
+        acciones={<button onClick={() => (location.hash = "tomas")} className="self-start rounded-[3px] border border-raya-fuerte px-3.5 py-1.5 text-[14px] text-papel hover:bg-cuadro">Cambiar el audio en el Paso 1</button>}>
+        {null}
+      </Marco>
+    );
+
   return (
     <Marco {...props}
       video={<Reproductor video={video} src={url(ms, alDia ? "tomas.mp4" : "tomas-original.mp4")} marcas={inicios(proyecto)} />}
       acciones={<>
-        <Accion paso={paso} proyecto={proyecto} titulo="Limpieza de voz" puede={hayOriginal} primario={!igual(aplicada) || !alDia || paso.estado === "desactualizado"}
-          boton={preset ? `Aplicar «${preset.nombre}»` : "Aplicar este ajuste"} hacer={() => api("/api/audio", json("POST", l))}
+        {/* Sin tomas-original.mp4 (las preparó el agente por chat) no hay audio sin limpiar de donde partir: se dice y se lleva al Paso 1. */}
+        <Accion paso={paso} proyecto={proyecto} titulo="Limpieza de voz" primario={!hayOriginal || !igual(aplicada) || !alDia || paso.estado === "desactualizado"}
+          boton={!hayOriginal ? "Ir al Paso 1 a prepararlas" : preset ? `Aplicar «${preset.nombre}»` : "Aplicar este ajuste"}
+          hacer={hayOriginal ? () => api("/api/audio", json("POST", l)) : async () => { location.hash = "tomas"; }}
           explica={hayOriginal
-            ? <>Arma <span className="cifras text-papel">tomas.mp4</span> con {l.original ? "el audio original" : "la voz limpia"}, sin recomprimir el video. {l.original ? "Tarda unos segundos." : "Tarda un par de minutos."}</>
-            : <><span className="cifras text-papel">tomas.mp4</span> lo armó preparar.sh por chat, con la limpieza fuerte. Para elegir otra, prepará las tomas en el Paso 1.</>}
+            ? <>Arma <span className="cifras text-papel">tomas.mp4</span> con {l.sin ? "el audio original nivelado (al final sale mudo)" : l.original ? "el audio original" : "la voz limpia"}, sin recomprimir el video. {l.original ? "Tarda unos segundos." : "Tarda un par de minutos."}
+              {modo === "mixto" && !l.original && <span className="mt-1.5 block text-lapiz">Elegiste «Música y voz»: la limpieza saca la música junto con el ruido.</span>}
+</>
+            : <>Falta <span className="cifras text-papel">tomas-original.mp4</span>: el agente preparó las tomas por chat y dejó <span className="cifras text-papel">tomas.mp4</span> con la limpieza fuerte. Para elegir otra (o sin audio), preparalas en el Paso 1 con «Preparar las tomas».</>}
         />
         <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el audio" listo={alDia} rehacer={preset ? `Aplicar «${preset.nombre}»` : "Aplicar este ajuste"} nota={alDia ? "Después sigue la transcripción." : "Se aprueba después de aplicar una limpieza sobre las tomas de ahora."} />
       </>}
     >
-      <div role="radiogroup" aria-label="Punto de partida" className="grid auto-cols-fr grid-flow-col gap-2">
+      <div role="radiogroup" aria-label="Punto de partida" className="grid grid-cols-[repeat(auto-fit,minmax(92px,1fr))] gap-2">
         {opciones.map((p) => {
           const activa = preset?.id === p.id;
           return (
             <button key={p.id} role="radio" aria-checked={activa} onClick={() => { setL(p.l); probar(p.l); }}
               className={`flex flex-col items-start gap-1 rounded-[3px] px-3.5 py-2.5 text-left transition-colors ${activa ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
               <b className="cartel text-[26px]">{p.nombre}</b>
-              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone el agente" : p.id === "ultima" ? (p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : activa && enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
+              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone el agente" : p.id === "ultima" ? (p.l.sin ? "sin audio" : p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : activa && enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
             </button>
           );
         })}
@@ -529,7 +598,7 @@ function AB({ prueba, limpieza, hayOriginal, proceso, probar, video }: {
       ) : (
         <div className="flex flex-col gap-2.5 text-[14px] text-gris">
           <Resultado proceso={proceso} />
-          {!hayOriginal ? "Hace falta tomas-original.mp4 (Paso 1)." : limpieza.original ? "Con el audio original no hay nada que comparar." : <>Se limpian 10 s y suenan al lado del original. También se prueba solo al soltar una barra.{donde}</>}
+          {!hayOriginal ? "Hace falta tomas-original.mp4 (Paso 1)." : limpieza.sin ? "Sin audio no hay nada que comparar." : limpieza.original ? "Con el audio original no hay nada que comparar." : <>Se limpian 10 s y suenan al lado del original. También se prueba solo al soltar una barra.{donde}</>}
         </div>
       )}
     </section>
@@ -579,6 +648,7 @@ export function Transcripcion(props: Props) {
   const renglones: number[][] = [];
   palabras?.forEach((w, i) => (i && w.start - palabras[i - 1].end < 0.6 ? renglones.at(-1)!.push(i) : renglones.push([i])));
   const alDia = !!version && version >= (ms.get("tomas.mp4") ?? 0);
+  const sinVoz = modoAudio(proyecto) === "sin";
 
   return (
     <Marco {...props}
@@ -600,13 +670,32 @@ export function Transcripcion(props: Props) {
             {error && <p role="alert" className="text-[13px] text-lapiz">{error}</p>}
           </form>
         )}
-        <Accion paso={paso} proyecto={proyecto} titulo="Parakeet" puede={ms.has("tomas.mp4")} primario={!alDia || paso.estado === "desactualizado"}
-          boton={version ? "Transcribir de nuevo" : "Transcribir"} hacer={() => api("/api/transcripcion", { method: "POST" })}
-          explica={version
-            ? "Volver a transcribir descarta lo que corregiste a mano, salvo los nombres propios que sumaste a la marca."
-            : <>Transcribe <span className="cifras text-papel">tomas.mp4</span> palabra por palabra con las correcciones de {proyecto.marca}. Tarda unos segundos.</>}
-        />
-        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar la transcripción" listo={alDia} rehacer="Transcribir de nuevo" nota={alDia ? "Después siguen los cortes." : "Se aprueba después de transcribir el audio de ahora."} />
+        {paso.sobra ? (
+          // Sin audio: la transcripción es opcional, solo para cortar por palabras (no sale en el reel). No se aprueba.
+          <Accion paso={paso} proyecto={proyecto} titulo="Opcional" puede={ms.has("tomas.mp4")} primario={false}
+            boton={palabras?.length ? "Transcribir de nuevo" : "Transcribir igual con Parakeet"} hacer={() => api("/api/transcripcion", { method: "POST" })}
+            explica={<>{palabras?.length ? "Las palabras sirven para cortar tocándolas en Cortes. Como el video sale mudo, no van de subtítulos." : "Sin transcripción, en Cortes se corta mirando la onda. Si alguien habla en las tomas, transcribir ayuda a encontrar los momentos."}
+              {!!palabras?.length && <button disabled={proyecto.proceso?.estado === "corriendo"} onClick={() => void api("/api/transcripcion/sin", { method: "POST" })}
+                className="mt-1.5 block text-[13px] underline decoration-raya-fuerte underline-offset-4 enabled:hover:text-papel disabled:opacity-40">Sacar la transcripción</button>}</>}
+          />
+        ) : sinVoz ? (
+          <Accion paso={paso} proyecto={proyecto} titulo="Sin voz" puede={ms.has("tomas.mp4")} primario={!alDia || paso.estado === "desactualizado"}
+            boton="Seguir sin transcripción" hacer={() => api("/api/transcripcion/sin", { method: "POST" })}
+            explica={<>Elegiste «Sin audio» en el Paso 1: no hace falta transcribir. En Cortes se corta mirando la onda.
+              <button onClick={() => void api("/api/transcripcion", { method: "POST" })} className="mt-1.5 block text-[13px] underline decoration-raya-fuerte underline-offset-4 hover:text-papel">Transcribir igual con Parakeet</button></>}
+          />
+        ) : (
+          <Accion paso={paso} proyecto={proyecto} titulo="Parakeet" puede={ms.has("tomas.mp4")} primario={!alDia || paso.estado === "desactualizado"}
+            boton={version ? "Transcribir de nuevo" : "Transcribir"} hacer={() => api("/api/transcripcion", { method: "POST" })}
+            explica={<>
+              {version ? "Volver a transcribir descarta lo que corregiste a mano, salvo los nombres propios que sumaste a la marca."
+                : <>Transcribe <span className="cifras text-papel">tomas.mp4</span> palabra por palabra con las correcciones de {proyecto.marca}. Tarda unos segundos.</>}
+              <button disabled={!ms.has("tomas.mp4") || proyecto.proceso?.estado === "corriendo"} onClick={() => void api("/api/transcripcion/sin", { method: "POST" })}
+                className="mt-1.5 block text-[13px] underline decoration-raya-fuerte underline-offset-4 enabled:hover:text-papel disabled:opacity-40">No tiene voz: seguir sin transcripción</button>
+            </>}
+          />
+        )}
+        {!paso.sobra && <Aprobar paso={paso} proyecto={proyecto} que="Aprobar la transcripción" listo={alDia} rehacer="Transcribir de nuevo" nota={alDia ? "Después siguen los cortes." : "Se aprueba después de transcribir el audio de ahora."} />}
       </>}
     >
       {palabras ? (
@@ -619,7 +708,7 @@ export function Transcripcion(props: Props) {
           ) : (
             <div role="status" className="flex max-w-[62ch] flex-col gap-1 border-l-2 border-lapiz pl-3">
               <p className="text-[16px]">No se detectaron palabras en este video.</p>
-              <p className="text-[14px] text-gris">Si tiene voz, escuchalo y transcribí de nuevo: la detección puede fallar. Si no tiene (música, imágenes), aprobalo así y en Cortes se corta sobre la onda.</p>
+              <p className="text-[14px] text-gris">{(paso.valores as { sin?: boolean } | undefined)?.sin ? "Seguiste sin transcripción: aprobalo así y en Cortes se corta mirando la onda." : "Si tiene voz, escuchalo y transcribí de nuevo: la detección puede fallar. Si no tiene (música, imágenes), aprobalo así y en Cortes se corta sobre la onda."}</p>
             </div>
           )}
           {errorHistoria && <p role="alert" className="text-[13px] text-lapiz">{errorHistoria}</p>}

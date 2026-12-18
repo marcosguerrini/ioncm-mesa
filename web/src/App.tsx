@@ -164,7 +164,7 @@ function Tira({ pasos, actual, elegir }: { pasos: Paso[]; actual: string; elegir
                 aria-current={vivo ? "step" : undefined}
                 className={`group relative flex h-[88px] w-full flex-col justify-between bajo:h-11 bajo:flex-row bajo:items-center bajo:justify-start bajo:gap-3 bajo:py-1.5 rounded-[3px] px-3.5 py-2.5 text-left transition-colors duration-150 ${
                   vivo ? "bg-cuadro-vivo shadow-[inset_0_0_28px_rgb(242_240_234/0.07)] outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"
-                }`}
+                } ${p.sobra && !vivo ? "opacity-50 hover:opacity-100" : ""}`}
               >
                 <span className="flex items-baseline justify-between bajo:contents">
                   <span className={`cartel text-[30px] bajo:text-[24px] ${vivo ? "text-papel" : "text-tenue"}`}>{i + 1}</span>
@@ -172,9 +172,9 @@ function Tira({ pasos, actual, elegir }: { pasos: Paso[]; actual: string; elegir
                 </span>
                 <span>
                   <b className="block text-[15px] font-semibold leading-tight bajo:text-[14px]">{p.nombre}</b>
-                  <small className={`block text-[12.5px] leading-tight ${p.estado === "desactualizado" ? "text-lapiz" : "text-gris"}`}>{ESTADO[p.estado]}</small>
+                  <small className={`block text-[12.5px] leading-tight ${p.estado === "desactualizado" && !p.sobra ? "text-lapiz" : "text-gris"}`}>{p.sobra ? "No hace falta" : ESTADO[p.estado]}</small>
                 </span>
-                {p.estado === "aprobado" && <Circulo />}
+                {p.estado === "aprobado" && !p.sobra && <Circulo />}
               </button>
             </li>
           );

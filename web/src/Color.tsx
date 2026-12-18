@@ -1,9 +1,10 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Redo2, Undo2, X } from "lucide-react";
+import { RotateCcw, SplitSquareHorizontal, X } from "lucide-react";
 
-import { api, json } from "./api";
-import { colorear, curva, hornear, igualadas, LOOKS, N, NEUTRO, RANGOS, sanear, SIN_AJUSTE, type Ajuste, type Color as Valores } from "./lut";
-import { Aprobar, fechas, inicios, Marco, Reproductor, url, type Props } from "./Pasos";
+import { api, json, reloj } from "./api";
+import { colorear, conParte, curva, hornear, igualadas, LOOKS, MAX_PARTES, N, NEUTRO, RANGOS, sanear, SIN_AJUSTE, tramosDeColor, type Ajuste, type Color as Valores, type Parte } from "./lut";
+import { aRadio, deRadio, enRadio, type Tramo } from "./tramos";
+import { Aprobar, fechas, Historial, inicios, Marco, Reproductor, sonando, url, type Props } from "./Pasos";
 
 const REHACER = "Aplicar el color a la versión radio de ahora";
 
@@ -62,13 +63,11 @@ function crearVisor(lienzo: HTMLCanvasElement) {
 }
 
 type Vista = "despues" | "dividido" | "antes";
-/** En qué toma cae el tiempo x (0 = la primera), con `cortes` = dónde empieza cada una desde la segunda. */
-const tomaEn = (cortes: number[], x: number) => cortes.filter((c) => x >= c - 0.001).length;
 
 /** El cuadro del video con el color, a tamaño real (se achica por CSS). En «dividido» se arrastra la línea. */
-/** `luts`: una por toma si están igualadas (si no, una sola); `cortes`: dónde empieza cada toma desde la segunda, en el
- *  tiempo de este video. En cada cuadro se usa la LUT de su toma, como hace después el encode. */
-function Visor({ video, src, luts, cortes, vista }: { video: RefObject<HTMLVideoElement | null>; src?: string; luts: Float32Array[]; cortes: number[]; vista: Vista }) {
+/** `luts`: una por cada combinación de toma igualada y parte con otro look que aparece; `cual(t)`: cuál va en ese momento
+ *  del video. En cada cuadro se usa la suya, como hace después el encode. */
+function Visor({ video, src, luts, cual, vista }: { video: RefObject<HTMLVideoElement | null>; src?: string; luts: Float32Array[]; cual: (t: number) => number; vista: Vista }) {
   const lienzo = useRef<HTMLCanvasElement>(null);
   const visor = useRef<ReturnType<typeof crearVisor>>(undefined);
   const [linea, setLinea] = useState(0.5);
@@ -78,13 +77,13 @@ function Visor({ video, src, luts, cortes, vista }: { video: RefObject<HTMLVideo
   dibujar.current = (nuevo = false, t) => {
     if (!video.current || !visor.current) return;
     if (nuevo) visor.current.cuadro(video.current);
-    const i = luts.length > 1 ? Math.min(luts.length - 1, tomaEn(cortes, t ?? video.current.currentTime)) : 0;
+    const i = luts.length > 1 ? Math.min(luts.length - 1, Math.max(0, cual(t ?? video.current.currentTime))) : 0;
     if (i !== puesta.current) { visor.current.lut(luts[i]); puesta.current = i; }
     visor.current.dibujar(corte);
   };
 
   useEffect(() => { visor.current = crearVisor(lienzo.current!); }, []);
-  useEffect(() => { puesta.current = -1; dibujar.current(); }, [luts, cortes]);
+  useEffect(() => { puesta.current = -1; dibujar.current(); }, [luts, cual]);
   useEffect(() => dibujar.current(), [corte]);
   useEffect(() => {
     const v = video.current;
@@ -274,11 +273,10 @@ export function Color(props: Props) {
     cambiar(x, false);
   };
   const deshacer = () => volver(atras, adelante), rehacer = () => volver(adelante, atras);
-  const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
+  const tecla = useRef<(e: KeyboardEvent) => void>(undefined), partir = useRef(() => {});
   tecla.current = (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest("input[type=text], textarea")) return;
-    e.preventDefault();
-    if (e.shiftKey) rehacer(); else deshacer();
+    if ((e.target as HTMLElement).closest("input[type=text], textarea")) return;
+    if (e.key.toLowerCase() === "p" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); partir.current(); }
   };
   useEffect(() => { const f = (e: KeyboardEvent) => tecla.current!(e); addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
 
@@ -290,34 +288,99 @@ export function Color(props: Props) {
   useEffect(() => { api<Propio[]>("/api/looks").then(setPropios, (e) => setErrorLook(e.message)); }, []);
   const guardarLook = () => {
     if (!nombre?.trim()) return;
-    api<Propio[]>("/api/looks", json("POST", { nombre: nombre.trim(), valores: v })).then((l) => { setPropios(l); setNombre(undefined); setErrorLook(undefined); setPestana("mios"); }, (e) => setErrorLook(e.message));
+    api<Propio[]>("/api/looks", json("POST", { nombre: nombre.trim(), valores: { ...v, partes: [] } })).then((l) => { setPropios(l); setNombre(undefined); setErrorLook(undefined); setPestana("mios"); }, (e) => setErrorLook(e.message));
   };
   const borrarLook = (n: string) => api<Propio[]>(`/api/looks/${encodeURIComponent(n)}`, { method: "DELETE" }).then(setPropios, (e) => setErrorLook(e.message));
 
   const fuente = ms.has("radio.mp4") ? "radio.mp4" : "tomas.mp4";
   const franja = usarFranja(video, url(ms, fuente));
+  // Lo que se ve es radio.mp4 (en su orden, con lo duplicado) o tomas.mp4 entero: las tomas y las partes, que van en el tiempo
+  // de las tomas, se llevan a este video.
+  const radio = fuente === "radio.mp4" ? sonando(proyecto) : undefined;
+  const claveRadio = JSON.stringify(radio ?? null);
+  const aVideo = useCallback((r: Tramo): Tramo[] => (radio ? enRadio(radio, r) : [r]), [claveRadio]); // eslint-disable-line react-hooks/exhaustive-deps
+  const deVideo = (x: number) => (radio ? deRadio(radio, x) : x);
   // Igualar las tomas: una LUT por toma (su corrección y después lo de todas); la toma que se ve es la que se ajusta.
-  const cuantas = inicios(proyecto).length;
-  const cortesTomas = useMemo(() => inicios(proyecto, fuente === "radio.mp4").slice(1), [proyecto, fuente]);
-  const luts = useMemo(() => (igualadas(diferido) && cuantas > 1 ? Array.from({ length: cuantas }, (_, i) => hornear(diferido, N, i)) : [hornear(diferido)]), [diferido, cuantas]);
+  // Partes: otro look de tal a tal momento. Cada combinación que aparece es una LUT.
+  const ini = inicios(proyecto), cuantas = ini.length, claveIni = ini.join(",");
+  const porToma = useMemo(() => (igualadas(diferido) && cuantas > 1 ? ini.map((x, i) => aVideo([x, ini[i + 1] ?? 1e6])) : []), [diferido, claveIni, aVideo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const porParte = useMemo(() => diferido.partes.map((q) => aVideo([q.a, q.b])), [diferido, aVideo]);
+  const tramosColor = useMemo(() => tramosDeColor(1e6, porToma, porParte), [porToma, porParte]);
+  const claves = useMemo(() => [...new Set(tramosColor.map((x) => `${x.toma}|${x.parte}`))], [tramosColor]);
+  const luts = useMemo(() => claves.map((k) => { const [tm, pt] = k.split("|").map(Number); return hornear(conParte(diferido, diferido.partes[pt]), N, tm < 0 ? undefined : tm); }), [claves, diferido]);
+  const cual = useCallback((x: number) => { const g = tramosColor.find((q) => q.desde <= x && x < q.hasta) ?? tramosColor.at(-1)!; return claves.indexOf(`${g.toma}|${g.parte}`); }, [tramosColor, claves]);
   const [toma, setToma] = useState(0);
-  const alTiempo = useCallback((x: number) => setToma(Math.min(cuantas - 1, tomaEn(cortesTomas, x))), [cortesTomas, cuantas]);
+  const tomaDe = (x: number) => Math.max(0, ini.filter((i) => deVideo(x) >= i - 0.001).length - 1);
+  const alTiempo = useCallback((x: number) => setToma(Math.min(cuantas - 1, tomaDe(x))), [claveIni, claveRadio, cuantas]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Los pedazos de Cortes, en el orden en que suenan, partidos donde empieza o termina un look propio. Elegido uno, los
+  // looks y la intensidad van a él (una «parte», en el tiempo de las tomas); sin elegir, a todo el video.
+  const pedazos = useMemo(() => cortarPedazos(radio ?? [], v.partes), [claveRadio, v.partes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [elegido, setElegido] = useState<Tramo>();
+  const [pieza, setPieza] = useState<number>(); // el pedazo de Cortes abierto en detalle (su índice en la radio)
+  const elegir = (r?: Tramo, k?: number) => { setElegido(r); setPieza(r ? k : undefined); };
+  useEffect(() => elegir(undefined), [claveRadio, proyecto.carpeta]); // eslint-disable-line react-hooks/exhaustive-deps -- otra versión radio u otro proyecto: vuelve a todo el video
+  const parteDe = (r: Tramo) => cubre(v.partes, (r[0] + r[1]) / 2);
+  const kParte = elegido ? parteDe(elegido) : -1;
+  const parte: Parte | undefined = elegido ? (v.partes[kParte] ?? { a: elegido[0], b: elegido[1], lut: v.lut, intensidad: v.intensidad }) : undefined;
+  const [aviso, setAviso] = useState<string>();
+  const lleno = () => (setAviso(`Llegaste al máximo de ${MAX_PARTES} partes con otro look: devolvé alguna a «Como todo el video» o uní partes.`), false);
+  const entra = (n: Parte[]) => (n.length <= MAX_PARTES ? (setAviso(undefined), true) : lleno());
+  const ponerParte = (x: Partial<Parte>) => { const n = conPedazo(v.partes, { ...parte!, ...x, a: elegido![0], b: elegido![1] }); if (entra(n)) poner({ partes: n }); };
+  // El look de todo el video: las partes que lo llevaban igual (partidas o marcadas sin cambiarles el look) lo siguen.
+  const ponerGeneral = (x: Pick<Parte, "lut"> | Pick<Parte, "intensidad">) =>
+    poner({ ...x, partes: v.partes.map((q) => (q.lut === v.lut && q.intensidad === v.intensidad ? { ...q, ...x } : q)) });
+  const comoTodo = () => poner({ partes: recortar(v.partes, elegido![0], elegido![1]) });
+  // Marcar una parte de un pedazo (arrastrando sobre sus cuadros): queda con el look que ya tenía y elegida para cambiarlo.
+  const marcar = (a: number, b: number, k: number) => {
+    const base = v.partes[cubre(v.partes, (a + b) / 2)] ?? { lut: v.lut, intensidad: v.intensidad };
+    const n = conPedazo(v.partes, { a: r3(a), b: r3(b), lut: base.lut, intensidad: base.intensidad });
+    if (!entra(n)) return;
+    poner({ partes: n });
+    elegir([r3(a), r3(b)], k);
+  };
+  // Correr el borde entre dos partes (o entre una parte y el look de todo el video).
+  const correr = (de: number, a: number) => {
+    poner({ partes: v.partes.map((q) => ({ ...q, ...(Math.abs(q.b - de) < 0.002 && { b: r3(a) }), ...(Math.abs(q.a - de) < 0.002 && { a: r3(a) }) })).filter((q) => q.b - q.a > 0.05) });
+    if (elegido) setElegido([Math.abs(elegido[0] - de) < 0.002 ? r3(a) : elegido[0], Math.abs(elegido[1] - de) < 0.002 ? r3(a) : elegido[1]]);
+  };
+  const partirAca = () => {
+    const el = video.current;
+    if (!el || !radio) return;
+    const t = el.currentTime, p = pedazos.find((q) => q.desde <= t && t < q.desde + q.b - q.a);
+    const x = p && r3(p.a + t - p.desde);
+    if (!p || x === undefined || x < p.a + 0.1 || x > p.b - 0.1) return;
+    // La mitad de después queda elegida con el look que ya tenía: tocás otro y cambia solo esa mitad.
+    const k = cubre(v.partes, (p.a + p.b) / 2), base = v.partes[k] ?? { lut: v.lut, intensidad: v.intensidad };
+    const n = conPedazo(v.partes, { a: x, b: p.b, lut: base.lut, intensidad: base.intensidad });
+    if (!entra(n)) return;
+    poner({ partes: n });
+    elegir([x, p.b], p.k);
+  };
   const ajuste = v.tomas[toma] ?? SIN_AJUSTE;
   const ponerToma = (x: Partial<Ajuste>) => {
     const tomas = Array.from({ length: cuantas }, (_, i) => v.tomas[i] ?? SIN_AJUSTE);
     tomas[toma] = { ...tomas[toma], ...x };
     poner({ tomas: tomas.some((a) => a.exposicion || a.temperatura) ? tomas : [] });
   };
-  const irToma = (i: number) => { const el = video.current; if (el) el.currentTime = (i ? cortesTomas[i - 1] : 0) + 0.5; setToma(i); };
+  const irToma = (i: number) => { const el = video.current; if (el) el.currentTime = (radio ? aRadio(radio, ini[i]) : ini[i]) + 0.5; setToma(i); };
   const cubo = ms.get("color.cube");
   const alDia = !!cubo && cubo >= (ms.get("radio.mp4") ?? 0);
   const poner = (x: Partial<Valores>) => cambiar({ ...v, ...x });
+  partir.current = partirAca;
 
   return (
     <Marco {...props}
+      pie={radio && <>
+        {pieza !== undefined && radio[pieza] && (
+          <Detalle k={pieza} pieza={radio[pieza]} pedazos={pedazos.filter((q) => q.k === pieza)} partes={v.partes} general={v.lut} intensidad={v.intensidad} video={video} src={url(ms, fuente)}
+            elegido={elegido} elegir={elegir} marcar={marcar} correr={correr} cerrar={() => elegir(undefined)} lleno={v.partes.length >= MAX_PARTES} />
+        )}
+        <TiraColor pedazos={pedazos} partes={v.partes} general={v.lut} intensidad={v.intensidad} video={video} elegido={elegido} elegir={elegir}
+          partir={partirAca} comoTodo={kParte >= 0 ? comoTodo : undefined} lleno={v.partes.length >= MAX_PARTES} />
+      </>}
       video={
         <div className="flex min-h-0 flex-col items-center gap-3">
-          <Reproductor video={video} src={url(ms, fuente)} marcas={inicios(proyecto, fuente === "radio.mp4")} alTiempo={alTiempo} lienzo={<Visor video={video} src={url(ms, fuente)} luts={luts} cortes={cortesTomas} vista={vista} />} />
+          <Reproductor video={video} src={url(ms, fuente)} marcas={inicios(proyecto, fuente === "radio.mp4")} alTiempo={alTiempo} lienzo={<Visor video={video} src={url(ms, fuente)} luts={luts} cual={cual} vista={vista} />} />
           <div role="radiogroup" aria-label="Qué se ve" className="flex rounded-[3px] bg-tira p-0.5 text-[13px]">
             {([["antes", "Antes"], ["dividido", "Antes | después"], ["despues", "Después"]] as const).map(([k, txt]) => (
               <button key={k} role="radio" aria-checked={vista === k} onClick={() => setVista(k)}
@@ -336,11 +399,18 @@ export function Color(props: Props) {
             <button onClick={() => cambiar(v)} className="self-start rounded-[3px] bg-papel px-3.5 py-1.5 text-[14px] font-semibold text-base hover:bg-white">{REHACER}</button>
           )}
           {fuente !== "radio.mp4" && <p className="text-lapiz">Falta la versión radio (Paso 4): muestro tomas.mp4 entero.</p>}
-          <button onClick={() => cambiar({ ...NEUTRO, lut: v.lut, intensidad: v.intensidad, tomas: v.tomas })} className="self-start rounded-[3px] border border-raya-fuerte px-3 py-1 text-[13px] text-papel hover:bg-cuadro">Volver los ajustes a cero</button>
+          <button onClick={() => cambiar({ ...NEUTRO, lut: v.lut, intensidad: v.intensidad, tomas: v.tomas, partes: v.partes })} className="self-start rounded-[3px] border border-raya-fuerte px-3 py-1 text-[13px] text-papel hover:bg-cuadro">Volver los ajustes a cero</button>
         </div>
         <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el color" listo={alDia && estado === "guardado"} rehacer={REHACER} nota={alDia ? "Después sigue pasar a HyperFrames." : "Se aprueba con el color guardado sobre la versión radio de ahora."} />
       </>}
     >
+      <div className="flex items-baseline gap-1">
+        <p className="mr-auto text-[15px] text-gris">
+          <span className="text-papel">{LOOKS.find((l) => l.id === v.lut)?.nombre}</span> al <span className="cifras text-papel">{Math.round(v.intensidad * 100)} %</span>
+          {v.partes.length > 0 && <> · {v.partes.length} {v.partes.length === 1 ? "parte" : "partes"} con otro look</>}
+        </p>
+        <Historial puede={[atras.current.length > 0, adelante.current.length > 0]} deshacer={deshacer} rehacer={rehacer} />
+      </div>
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1">
         {cuantas > 1 && (
           <section aria-label="Igualar las tomas" className="flex flex-col gap-3 rounded-[3px] bg-tira p-3">
@@ -363,6 +433,15 @@ export function Color(props: Props) {
             <p className="text-[12px] text-gris">Se ajusta la toma que se ve. Dejá cada una pareja con las otras; el look y los ajustes de abajo van después, iguales para todas.</p>
           </section>
         )}
+        {radio && (
+          <p className="-mb-2 text-[13px] text-gris">
+            {aviso && <span role="alert" className="mb-1 block text-lapiz">{aviso}</span>}
+            {elegido && radio && radio.filter(([a, b]) => Math.min(b, elegido[1]) - Math.max(a, elegido[0]) > 0.01).length > 1 && (
+              <span className="mb-1 block">Este momento suena más de una vez (un pedazo duplicado): el look va a todas sus copias.</span>
+            )}
+            {elegido ? <>El look va a <span className="cifras text-papel">{reloj(elegido[0]).slice(0, -3)}–{reloj(elegido[1]).slice(0, -3)}</span> <button onClick={() => elegir(undefined)} className="underline decoration-raya-fuerte underline-offset-4 hover:text-papel">elegir todo el video</button></> : "El look va a todo el video. Para cambiar un pedazo, elegilo en la tira de abajo."}
+          </p>
+        )}
         <div className="flex items-center gap-1">
           <div role="tablist" aria-label="Looks" className="mr-auto flex rounded-[3px] bg-tira p-0.5 text-[13px]">
             {([["mesa", `De la Mesa (${LOOKS.length})`], ["mios", `Míos (${propios.length})`]] as const).map(([k, txt]) => (
@@ -370,17 +449,15 @@ export function Color(props: Props) {
                 className={`rounded-[2px] px-3 py-1 transition-colors ${pestana === k ? "bg-cuadro-vivo text-papel" : "text-gris hover:text-papel"}`}>{txt}</button>
             ))}
           </div>
-          <button onClick={deshacer} disabled={!atras.current.length} title="Deshacer (⌘Z)" aria-label="Deshacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Undo2 size={16} /></button>
-          <button onClick={rehacer} disabled={!adelante.current.length} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Redo2 size={16} /></button>
         </div>
         {pestana === "mesa" ? (
         <div role="radiogroup" aria-label="Look" className="grid grid-cols-3 gap-1.5">
           {LOOKS.map((l) => {
-            const activo = v.lut === l.id;
+            const activo = (parte ?? v).lut === l.id;
             return (
-              <button key={l.id} role="radio" aria-checked={activo} title={l.explica} onClick={() => poner({ lut: l.id })}
+              <button key={l.id} role="radio" aria-checked={activo} title={l.explica} onClick={() => (parte ? ponerParte({ lut: l.id }) : ponerGeneral({ lut: l.id }))}
                 className={`relative overflow-hidden rounded-[3px] text-left transition-[filter] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
-                <Miniatura franja={franja} v={{ ...diferido, lut: l.id }} toma={toma} />
+                <Miniatura franja={franja} v={{ ...diferido, lut: l.id, ...(parte && { intensidad: parte.intensidad }) }} toma={toma} />
                 <span className={`absolute inset-x-0 bottom-0 px-2 py-0.5 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
               </button>
             );
@@ -389,10 +466,10 @@ export function Color(props: Props) {
         ) : propios.length ? (
           <div role="radiogroup" aria-label="Mis looks" className="grid grid-cols-3 gap-1.5">
             {propios.map((l) => {
-              const activo = igual(sanear(l.valores), v);
+              const activo = parte ? l.valores.lut === parte.lut && l.valores.intensidad === parte.intensidad : igual({ ...sanear(l.valores), tomas: v.tomas, partes: v.partes }, v);
               return (
                 <div key={l.nombre} className={`group relative overflow-hidden rounded-[3px] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
-                  <button role="radio" aria-checked={activo} onClick={() => cambiar(sanear(l.valores))} className="block w-full text-left">
+                  <button role="radio" aria-checked={activo} onClick={() => (parte ? ponerParte({ lut: sanear(l.valores).lut, intensidad: sanear(l.valores).intensidad }) : cambiar({ ...sanear(l.valores), tomas: v.tomas, partes: v.partes }))} className="block w-full text-left">
                     <Miniatura franja={franja} v={{ ...sanear(l.valores), tomas: diferido.tomas }} toma={toma} />
                     <span className={`absolute inset-x-0 bottom-0 truncate px-2 py-0.5 pr-6 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
                   </button>
@@ -416,9 +493,11 @@ export function Color(props: Props) {
           </form>
         )}
         {errorLook && <p role="alert" className="-mt-2 text-[13px] text-lapiz">{errorLook}</p>}
-        {pestana === "mesa" && <p className="-mt-2 text-[14px] text-gris">{LOOKS.find((l) => l.id === v.lut)?.explica}</p>}
+        {pestana === "mesa" && <p className="-mt-2 text-[14px] text-gris">{parte && <span className="text-papel">Esta parte: </span>}{LOOKS.find((l) => l.id === (parte ?? v).lut)?.explica}</p>}
 
-        <Deslizador nombre="Intensidad del look" valor={`${Math.round(v.intensidad * 100)} %`} min={0} max={1} paso={0.01} x={v.intensidad} cambiar={(x) => poner({ intensidad: x })} />
+        <Deslizador nombre={parte ? "Intensidad del look en esta parte" : "Intensidad del look"} valor={`${Math.round((parte ?? v).intensidad * 100)} %`} min={0} max={1} paso={0.01} x={(parte ?? v).intensidad}
+          cambiar={(x) => (parte ? ponerParte({ intensidad: x }) : ponerGeneral({ intensidad: x }))} />
+        {parte && <p className="-mt-2 text-[12px] text-gris">Los ajustes y la curva de abajo son para todo el video, también para esta parte.</p>}
         {AJUSTES.map((a) => (
           <Deslizador key={a.k} nombre={a.nombre} valor={a.ver(v[a.k])} min={a.min} max={a.max} paso={a.paso} x={v[a.k]} cambiar={(x) => poner({ [a.k]: x })}
             cero={NEUTRO[a.k]} />
@@ -434,6 +513,195 @@ export function Color(props: Props) {
         </div>
       </div>
     </Marco>
+  );
+}
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+/** La última parte que tiene a x (la que manda, como en el encode); -1 si ninguna. */
+const cubre = (partes: Parte[], x: number) => partes.findLastIndex((q) => q.a <= x && x < q.b);
+/** Las partes sin lo que cae entre a y b (una que lo cruza queda en sus dos puntas). */
+const recortar = (partes: Parte[], a: number, b: number): Parte[] =>
+  partes.flatMap((q) => (q.b <= a || q.a >= b ? [q] : [...(q.a < a ? [{ ...q, b: a }] : []), ...(q.b > b ? [{ ...q, a: b }] : [])]));
+/** Las partes con `p` puesta en su lugar (sin pisarse con otras), en orden. */
+const conPedazo = (partes: Parte[], p: Parte) => [...recortar(partes, p.a, p.b), p].sort((x, y) => x.a - y.a);
+type Pedazo = { a: number; b: number; desde: number; k: number };
+/** Cada pedazo de la radio (en el tiempo de las tomas, con dónde empieza en radio.mp4), partido en los bordes de las partes. */
+function cortarPedazos(radio: Tramo[], partes: Parte[]): Pedazo[] {
+  const out: Pedazo[] = [];
+  let n = 0;
+  radio.forEach(([a, b], k) => {
+    const bordes = [...new Set([a, ...partes.flatMap((q) => [q.a, q.b]).filter((x) => x > a + 0.05 && x < b - 0.05), b])].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < bordes.length; i++) out.push({ a: bordes[i], b: bordes[i + 1], desde: n + bordes[i] - a, k });
+    n += b - a;
+  });
+  return out;
+}
+if (import.meta.env?.DEV) {
+  const p = conPedazo([{ a: 0, b: 10, lut: "bn", intensidad: 1 }], { a: 4, b: 6, lut: "vivo", intensidad: 1 });
+  console.assert(JSON.stringify(p.map((q) => [q.a, q.b, q.lut])) === '[[0,4,"bn"],[4,6,"vivo"],[6,10,"bn"]]', "conPedazo", p);
+  console.assert(cortarPedazos([[2, 8], [20, 22]], p).map((q) => q.desde).join() === "0,2,4,6", "cortarPedazos");
+}
+
+/** Los cuadros de un tramo de `src` (de `desde`, `largo` segundos), a lo ancho: se sacan de un video aparte, de a uno. */
+function Cuadros({ src, desde, largo }: { src?: string; desde: number; largo: number }) {
+  const lienzo = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const c = lienzo.current;
+    if (!c || !src) return;
+    let vivo = true;
+    const v = document.createElement("video");
+    v.muted = true; v.preload = "auto"; v.src = src;
+    const dibujar = async () => {
+      const r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+      const g = c.getContext("2d")!;
+      await new Promise((ok) => { if (v.readyState >= 1) return ok(0); v.addEventListener("loadedmetadata", ok, { once: true }); v.addEventListener("error", ok, { once: true }); });
+      if (v.error || !v.videoHeight) return;
+      const ancho = Math.max(8, (c.height * v.videoWidth) / v.videoHeight), n = Math.max(1, Math.ceil(c.width / ancho));
+      for (let i = 0; i < n && vivo; i++) {
+        v.currentTime = desde + ((i + 0.5) / n) * largo;
+        await new Promise((ok) => { v.addEventListener("seeked", ok, { once: true }); v.addEventListener("error", ok, { once: true }); });
+        if (v.error) return;
+        if (vivo) g.drawImage(v, i * ancho, 0, ancho, c.height);
+      }
+    };
+    dibujar();
+    return () => { vivo = false; v.removeAttribute("src"); v.load(); };
+  }, [src, desde, largo]);
+  return <canvas ref={lienzo} aria-hidden className="absolute inset-0 size-full opacity-80" />;
+}
+
+/** Un pedazo de Cortes abierto: sus cuadros a lo ancho, para darle otro look a una parte. Clic lleva el video ahí; arrastrar
+ *  marca una parte (como cortar sobre la onda); los bordes entre partes se corren. */
+function Detalle({ k, pieza, pedazos, partes, general, intensidad, video, src, elegido, elegir, marcar, correr, cerrar, lleno }: {
+  k: number; pieza: Tramo; pedazos: Pedazo[]; partes: Parte[]; general: string; intensidad: number; video: RefObject<HTMLVideoElement | null>; src?: string;
+  elegido?: Tramo; elegir: (r?: Tramo, k?: number) => void; marcar: (a: number, b: number, k: number) => void; correr: (de: number, a: number) => void; cerrar: () => void; lleno: boolean;
+}) {
+  const [a0, b0] = pieza, largo = b0 - a0, desde = pedazos[0]?.desde ?? 0;
+  const zona = useRef<HTMLDivElement>(null);
+  const [t, setT] = useState(0);
+  const [marca, setMarca] = useState<[number, number]>();
+  const [borde, setBorde] = useState<{ de: number; a: number; min: number; max: number }>();
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    const mover = () => setT(v.currentTime);
+    mover();
+    for (const e of ["timeupdate", "seeked"]) v.addEventListener(e, mover);
+    return () => { for (const e of ["timeupdate", "seeked"]) v.removeEventListener(e, mover); };
+  }, [video]);
+  const enTomas = (x: number) => { const r = zona.current!.getBoundingClientRect(); return a0 + Math.max(0, Math.min(1, (x - r.left) / r.width)) * largo; };
+  const pct = (x: number) => `${((x - a0) / largo) * 100}%`;
+  const ir = (x: number) => { const v = video.current; if (v) { v.pause(); v.currentTime = desde + x - a0; } };
+  const nombre = (id: string) => LOOKS.find((l) => l.id === id)?.nombre ?? id;
+  const es = (q: Pedazo) => !!elegido && Math.abs(q.a - elegido[0]) < 0.002 && Math.abs(q.b - elegido[1]) < 0.002;
+  const cabezal = t >= desde && t <= desde + largo ? a0 + t - desde : undefined;
+  const soltar = (x: number) => {
+    if (!marca) return;
+    const [a, b] = [Math.min(marca[0], x), Math.max(marca[0], x)];
+    setMarca(undefined);
+    if (b - a >= 0.15 && !lleno) { ir(a); return marcar(a, b, k); }
+    ir(marca[0]); // un clic: el video va ahí y se elige lo que tiene debajo
+    const q = pedazos.find((p) => p.a <= marca[0] && marca[0] < p.b);
+    if (q) elegir([q.a, q.b], k);
+  };
+  return (
+    <section aria-label={`Pedazo ${k + 1} en detalle`} className="flex shrink-0 items-stretch gap-3 border-t border-raya bg-tira py-2 pr-3 pl-6">
+      <div className="flex w-[148px] shrink-0 flex-col justify-center text-[12px] leading-snug text-gris">
+        <span className="font-semibold text-papel">Pedazo {k + 1} <span className="cifras font-normal text-gris">{reloj(a0).slice(0, -3)}–{reloj(b0).slice(0, -3)}</span></span>
+        <span>{lleno ? "Llegaste al máximo de partes." : "Arrastrá sobre los cuadros para darle otro look a una parte."}</span>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div ref={zona} className="relative h-14 cursor-crosshair touch-none overflow-hidden rounded-[2px] bg-base select-none bajo:h-11"
+          onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); const x = enTomas(e.clientX); setMarca([x, x]); }}
+          onPointerMove={(e) => marca && setMarca([marca[0], enTomas(e.clientX)])}
+          onPointerUp={(e) => soltar(enTomas(e.clientX))} onPointerCancel={() => setMarca(undefined)}>
+          <Cuadros src={src} desde={desde} largo={largo} />
+          {elegido && elegido[1] > a0 && elegido[0] < b0 && (
+            <span className="pointer-events-none absolute inset-y-0 border-x-2 border-papel bg-papel/10" style={{ left: pct(Math.max(a0, elegido[0])), width: pct(a0 + Math.min(b0, elegido[1]) - Math.max(a0, elegido[0])) }} />
+          )}
+          {marca && Math.abs(marca[1] - marca[0]) >= 0.15 && (
+            <span className="pointer-events-none absolute inset-y-0 border-x-2 border-lapiz bg-lapiz/25" style={{ left: pct(Math.min(...marca)), width: pct(a0 + Math.abs(marca[1] - marca[0])) }} />
+          )}
+          {cabezal !== undefined && <span className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_0_1px_rgba(0,0,0,.5)]" style={{ left: pct(cabezal) }} />}
+        </div>
+        <ol aria-label="Partes del pedazo" className="relative flex h-6 gap-px">
+          {pedazos.map((q, i) => {
+            const j = cubre(partes, (q.a + q.b) / 2), propio = j >= 0 && (partes[j].lut !== general || partes[j].intensidad !== intensidad);
+            return (
+              <li key={i} style={{ flexGrow: q.b - q.a, flexBasis: 0 }} className="min-w-0">
+                <button aria-pressed={es(q)} onClick={() => { elegir([q.a, q.b], k); ir(q.a + 0.05); }} title={`${reloj(q.a)}–${reloj(q.b)} · ${nombre(j >= 0 ? partes[j].lut : general)}`}
+                  className={`relative h-full w-full overflow-hidden rounded-[2px] px-1.5 text-left text-[11.5px] whitespace-nowrap ${es(q) ? "bg-papel text-base" : propio ? "bg-cuadro-vivo text-papel" : "bg-cuadro text-gris hover:text-papel"}`}>
+                  {propio && !es(q) && <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] bg-lapiz" />}
+                  <span className="truncate">{nombre(j >= 0 ? partes[j].lut : general)}</span>
+                </button>
+              </li>
+            );
+          })}
+          {pedazos.slice(1).map((q, i) => {
+            const de = q.a, min = pedazos[i].a + 0.1, max = q.b - 0.1, x = borde?.de === de ? borde.a : de;
+            return (
+              <span key={`b${i}`} role="slider" aria-label="Borde entre dos partes" aria-valuenow={Math.round(x * 100) / 100} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
+                title="Arrastrá para correr el borde (← → de a un cuadro)"
+                onKeyDown={(e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); correr(de, Math.max(min, Math.min(max, de + (e.key === "ArrowLeft" ? -1 : 1) / 30))); } }}
+                onPointerDown={(e) => { if (e.button) return; e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); setBorde({ de, a: de, min, max }); }}
+                onPointerMove={(e) => borde?.de === de && setBorde({ ...borde, a: Math.max(min, Math.min(max, enTomas(e.clientX))) })}
+                onPointerUp={() => { if (borde?.de === de && Math.abs(borde.a - de) > 0.001) correr(de, borde.a); setBorde(undefined); }}
+                className="absolute -top-[60px] bottom-0 z-10 w-3 -translate-x-1/2 cursor-col-resize touch-none bajo:-top-[48px] focus-visible:outline-2 focus-visible:outline-papel" style={{ left: pct(x) }}>
+                <span className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-lapiz" />
+              </span>
+            );
+          })}
+        </ol>
+      </div>
+      <button onClick={cerrar} title="Cerrar el detalle: los looks vuelven a ir a todo el video" aria-label="Cerrar el detalle del pedazo" className="self-start rounded-[3px] p-1.5 text-gris hover:bg-cuadro hover:text-papel"><X size={15} /></button>
+    </section>
+  );
+}
+
+/** La tira de pedazos de Cortes, en Color: cada uno con su look. Elegir uno hace que los looks vayan a él. */
+function TiraColor({ pedazos, partes, general, intensidad, video, elegido, elegir, partir, comoTodo, lleno }: {
+  pedazos: Pedazo[]; partes: Parte[]; general: string; intensidad: number; video: RefObject<HTMLVideoElement | null>; elegido?: Tramo;
+  elegir: (r?: Tramo, k?: number) => void; partir: () => void; comoTodo?: () => void; lleno: boolean;
+}) {
+  const [t, setT] = useState(0);
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    const mover = () => setT(v.currentTime);
+    for (const e of ["timeupdate", "seeked"]) v.addEventListener(e, mover);
+    return () => { for (const e of ["timeupdate", "seeked"]) v.removeEventListener(e, mover); };
+  }, [video]);
+  const nombre = (id: string) => LOOKS.find((l) => l.id === id)?.nombre ?? id;
+  const es = (q: Pedazo) => !!elegido && Math.abs(q.a - elegido[0]) < 0.002 && Math.abs(q.b - elegido[1]) < 0.002;
+  const boton = "inline-flex items-center gap-1.5 rounded-[3px] px-2 py-1 text-[12.5px] text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-35";
+  return (
+    <div className="flex shrink-0 items-center gap-3 border-t border-raya bg-base py-1.5 pr-3 pl-6">
+      <button aria-pressed={!elegido} onClick={() => elegir(undefined)} title="Los looks van a todo el video"
+        className={`h-8 shrink-0 rounded-[2px] px-2.5 text-[12px] font-semibold transition-colors bajo:h-7 ${!elegido ? "bg-papel text-base" : "bg-cuadro text-gris hover:text-papel"}`}>Todo el video</button>
+      <ol aria-label="Pedazos del video" className="flex min-w-0 flex-1 gap-[3px] overflow-x-auto [scrollbar-width:thin]">
+        {pedazos.map((q, i) => {
+          const k = cubre(partes, (q.a + q.b) / 2), propio = k >= 0 && (partes[k].lut !== general || partes[k].intensidad !== intensidad);
+          const suena = t >= q.desde && t < q.desde + q.b - q.a;
+          return (
+            <li key={i} style={{ flexGrow: q.b - q.a, flexBasis: 0 }} className="min-w-[44px]">
+              <button aria-pressed={es(q)} onClick={() => { elegir([q.a, q.b], q.k); const v = video.current; if (v) v.currentTime = q.desde + 0.05; }}
+                title={`${reloj(q.a)}–${reloj(q.b)} de las tomas · ${k >= 0 ? nombre(partes[k].lut) : "el look de todo el video"}`}
+                className={`relative flex h-8 w-full items-center gap-1.5 overflow-hidden rounded-[2px] px-1.5 text-left text-[11.5px] whitespace-nowrap transition-colors bajo:h-7 ${
+                  suena ? "bg-cuadro-vivo text-papel" : "bg-cuadro text-gris hover:text-papel"} ${es(q) ? "outline-2 -outline-offset-2 outline-papel" : ""}`}>
+                {propio && <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] bg-lapiz" />}
+                <span className="cifras shrink-0">{q.k + 1}</span>
+                <span className={`truncate ${propio ? "text-papel" : ""}`}>{nombre(k >= 0 ? partes[k].lut : general)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <div role="toolbar" aria-label="Color por pedazos" className="flex shrink-0 items-center">
+        <button disabled={lleno} onClick={partir} title="Partir el pedazo donde está el cabezal (P): la mitad de después queda elegida para darle otro look" className={boton}><SplitSquareHorizontal size={14} />Partir</button>
+        {comoTodo && <button onClick={comoTodo} title="Este pedazo vuelve a llevar el look de todo el video" className={boton}><RotateCcw size={13} />Como todo el video</button>}
+      </div>
+    </div>
   );
 }
 

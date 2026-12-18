@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ChevronLeft, ChevronRight, Magnet, Maximize2, Pause, Play, Redo2, Scissors, StickyNote, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Magnet, Maximize2, Pause, Play, RotateCcw, Scissors, SplitSquareHorizontal, StickyNote, VolumeX, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
-import { siguiente } from "./Pasos";
+import { Historial, inicios, modoAudio, siguiente } from "./Pasos";
 import { Proceso, Resultado } from "./Proceso";
 import { alternar as alternarVideo, JKL, transporte } from "./transporte";
-import { acortarPausas, iman as imanar, silencios, aRadio, deRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, hastaSilencio, hayVoz, moverBorde, pasarVoz, palabraQueda, POR_SEGUNDO, umbralVoz, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
+import { acortarPausas, iman as imanar, silencios, aRadio, deRadio, CUADRO, duracion, enOrden, huecos, linea1, partir, secuencia, unir, minutos, motivosPara, hastaSilencio, hayVoz, moverBorde, pasarVoz, palabraQueda, POR_SEGUNDO, umbralVoz, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
 
 type Paso = Proyecto["pasos"][number];
 type Datos = { palabras: Palabra[]; cortes: { tramos: Tramo[]; motivos: Motivo[] } | null; dur: number };
@@ -17,6 +17,7 @@ const firma = (c: { tramos: Tramo[]; motivos: Motivo[] }) => [linea1(c.tramos), 
 type Nota = { t: number; texto: string };
 type Zoom = "mas" | "menos" | "todo";
 type Modo = "corte" | "todo" | "radio"; // qué se escucha: las tomas salteando lo que sale, las tomas enteras o radio.mp4
+type Herramienta = "cortar" | "silenciar"; // qué hace arrastrar sobre la onda
 
 const seg = (t: number) => t.toFixed(2).replace(".", ",");
 const SIN_ACORTAR = 1.6; // la barra de pausas al máximo: no acorta nada
@@ -63,8 +64,10 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   const motivo = (a: number, b: number) => motivos.find((m) => m.a < b && m.b > a)?.texto;
 
   /** Deshacer y rehacer: lo que hizo la Mesa en esta pantalla. Un cambio de afuera (Claude por chat) vacía el historial. */
-  const atras = useRef<Estado[]>([]);
-  const adelante = useRef<Estado[]>([]);
+  // También el orden de los pedazos y los tramos silenciados: cada cambio es un paso de deshacer.
+  type Hecho = Estado | { orden: Tramo[] } | { mudos: Tramo[] };
+  const atras = useRef<Hecho[]>([]);
+  const adelante = useRef<Hecho[]>([]);
 
   /** Cambia los tramos en pantalla al instante y los guarda en cortes.txt un momento después. */
   const cambiar = useCallback((nuevos: Tramo[], nuevo?: Motivo | Motivo[]) => {
@@ -77,6 +80,8 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
     const e = de.current.at(-1);
     if (!e) return;
     de.current = de.current.slice(0, -1);
+    if ("orden" in e) { a.current = [...a.current, { orden }]; return ordenar(e.orden, false); }
+    if ("mudos" in e) { a.current = [...a.current, { mudos }]; return silenciar(e.mudos, false); }
     a.current = [...a.current, enPantalla.current];
     poner(e.tramos, e.motivos);
     setPausa(SIN_ACORTAR); setAhorro([]);
@@ -121,6 +126,37 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   };
   const zoom = useRef<(z: Zoom) => void>(undefined);
 
+  // Orden (mover, partir, duplicar) y tramos sin sonido: viven en pasos.json; se guardan al toque.
+  const guardados = (paso.valores ?? {}) as { orden?: Tramo[]; silencios?: Tramo[] };
+  const [orden, setOrden] = useState<Tramo[]>(guardados.orden ?? []);
+  const [mudos, setMudos] = useState<Tramo[]>(guardados.silencios ?? []);
+  useEffect(() => setOrden(guardados.orden ?? []), [JSON.stringify(guardados.orden)]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setMudos(guardados.silencios ?? []), [JSON.stringify(guardados.silencios)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sec = useMemo(() => secuencia(tramos, orden), [tramos, orden]);
+  /** Un orden nuevo: si quedó el del video, sin partes ni copias, no se guarda ninguno. */
+  const ordenar = (n: Tramo[], historia = true) => {
+    const o = enOrden(n) && linea1(n) === linea1(tramos) ? [] : n;
+    if (historia) { atras.current = [...atras.current.slice(-99), { orden }]; adelante.current = []; }
+    setOrden(o);
+    api("/api/cortes/orden", json("PUT", { orden: o })).then(() => setFalla(undefined), (e) => { setOrden(guardados.orden ?? []); setFalla(`No pude guardar el orden: ${e.message}`); });
+  };
+  const silenciar = (lista: Tramo[], historia = true) => {
+    // Unidos como los guarda el servidor: sacar uno con × saca todo lo que se pisaba con él.
+    const n = [...lista].sort((x, y) => x[0] - y[0]).reduce<Tramo[]>((m, [a, b]) => sumar(m, a, b), []);
+    if (historia) { atras.current = [...atras.current.slice(-99), { mudos }]; adelante.current = []; }
+    setMudos(n);
+    api("/api/cortes/silencios", json("PUT", { silencios: n })).then(() => setFalla(undefined), (e) => setFalla(`No pude guardar el silencio: ${e.message}`));
+  };
+  const [herramienta, setHerramienta] = useState<Herramienta>("cortar");
+  // Lo que no va a sonar: todo con «Sin audio», las tomas silenciadas en el Paso 1 y los tramos de acá (en el tiempo de las tomas).
+  const sinAudio = modoAudio(proyecto) === "sin" || (proyecto.pasos.find((p) => p.id === "audio")?.valores ?? {}).preset === "sin";
+  const tomasMudas = useMemo(() => {
+    const v = (proyecto.pasos.find((p) => p.id === "tomas")?.valores ?? {}) as { orden?: string[]; mudas?: string[] };
+    const ini = inicios(proyecto);
+    return (v.orden ?? []).flatMap((n, i): Tramo[] => (v.mudas?.includes(n) && ini[i] !== undefined ? [[ini[i], ini[i + 1] ?? Infinity]] : []));
+  }, [proyecto]);
+  const callados = useMemo<Tramo[]>(() => (sinAudio ? [[0, Infinity]] : [...tomasMudas, ...mudos]), [sinAudio, tomasMudas, mudos]);
+
   function poner(nuevos: Tramo[], m: Motivo[]) {
     if (nuevos.length !== enPantalla.current.tramos.length) setSel(undefined); // los índices de los bordes cambiaron
     setTramos(nuevos);
@@ -151,7 +187,8 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   const cortar = (a: number, b: number) => cambiar(quitar(tramos, a, b), { a, b, texto: "la sacaste vos" });
 
   const irVideo = (x: number) => { const v = video.current; if (v) { v.currentTime = Math.max(0, Math.min(v.duration || total, x)); setT(v.currentTime); } };
-  const ir = (x: number) => irVideo(modo === "radio" ? aRadio(tramos, x) : x); // x siempre en el tiempo de las tomas
+  const pieza = useRef(-1); // el pedazo de `sec` que suena («con los cortes»): -1, buscarlo de nuevo
+  const ir = (x: number) => { pieza.current = -1; irVideo(modo === "radio" ? aRadio(sec, x) : x); }; // x siempre en el tiempo de las tomas
   const pausar = () => video.current?.pause();
   const alternar = () => { hasta.current = undefined; alternarVideo(video.current); };
   /** Escucha de `desde` a `hasta` (tiempo de las tomas) salteando lo que sale, y frena sola: así se revisa un corte. */
@@ -165,8 +202,8 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   };
   const escucharCorte = (a: number, b: number) => escucharEntre(a - 2, b + 2);
   /** El tiempo del cabezal en las tomas, también escuchando radio.mp4. */
-  const enTomas = () => (modo === "radio" ? deRadio(tramos, t) : t);
-  const pasoCuadro = (d: number) => { pausar(); irVideo((video.current?.currentTime ?? 0) + d * CUADRO); };
+  const enTomas = () => (modo === "radio" ? deRadio(sec, t) : t);
+  const pasoCuadro = (d: number) => { pausar(); pieza.current = -1; irVideo((video.current?.currentTime ?? 0) + d * CUADRO); };
   const elegirBorde = (b: Borde | undefined) => { setSel(b); if (b) { pausar(); ir(tramos[b.i][b.lado]); } };
   const empujar = (cuadros: number) => {
     if (!sel || !tramos[sel.i]) return;
@@ -182,17 +219,27 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
     if (!v || !andando) return;
     let id = 0;
     const cuadro = () => {
-      if (hasta.current !== undefined && v.currentTime >= (modo === "radio" ? aRadio(tramos, hasta.current) : hasta.current)) { hasta.current = undefined; v.pause(); }
-      if (modo === "corte" && !tramos.some(([a, b]) => a <= v.currentTime && v.currentTime < b)) {
-        const sig = tramos.find(([a]) => a > v.currentTime);
-        if (sig) v.currentTime = sig[0]; else v.pause();
+      if (hasta.current !== undefined && v.currentTime >= (modo === "radio" ? aRadio(sec, hasta.current) : hasta.current)) { hasta.current = undefined; v.pause(); }
+      // «Con los cortes» sigue los pedazos en su orden (movidos o duplicados), no el del video.
+      if (modo === "corte") {
+        const x = v.currentTime;
+        let k = pieza.current;
+        if (!sec[k] || x < sec[k][0] - 0.1 || x > sec[k][1] + 0.1) { k = sec.findIndex(([a, b]) => a <= x && x < b); if (k < 0) k = sec.findIndex(([a]) => a > x); }
+        if (k < 0) v.pause();
+        else if (x < sec[k][0]) v.currentTime = sec[k][0];
+        else if (x >= sec[k][1]) { k++; if (sec[k]) v.currentTime = sec[k][0]; else { k = -1; v.pause(); } }
+        pieza.current = k;
       }
+      // Lo silenciado no suena (salvo con «Todo», que es el video tal cual).
+      const enT = modo === "radio" ? deRadio(sec, v.currentTime) : v.currentTime;
+      const callar = modo !== "todo" && callados.some(([a, b]) => a <= enT && enT < b);
+      if (v.muted !== callar) v.muted = callar;
       setT(v.currentTime);
       id = v.requestVideoFrameCallback(cuadro);
     };
     id = v.requestVideoFrameCallback(cuadro);
     return () => v.cancelVideoFrameCallback(id);
-  }, [andando, modo, tramos]);
+  }, [andando, modo, sec, callados]);
 
   // Teclado: espacio reproduce; ← → un cuadro (con un borde elegido, lo mueven); Mayús ×10; Esc suelta el borde.
   const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
@@ -210,6 +257,8 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
     else if (e.key === "Escape" && sel) setSel(undefined);
     else if (e.key.toLowerCase() === "m" && !e.shiftKey) { pausar(); setNueva(enTomas()); }
     else if (e.key.toLowerCase() === "n" && !e.shiftKey) setConIman((x) => !x);
+    else if (e.key.toLowerCase() === "s" && !e.shiftKey && !sinAudio) setHerramienta((h) => (h === "cortar" ? "silenciar" : "cortar"));
+    else if (e.key.toLowerCase() === "p" && !e.shiftKey) ordenar(partir(sec, enTomas()));
     else if (JKL.has(e.key.toLowerCase()) && !e.shiftKey && video.current) { hasta.current = undefined; transporte(video.current, e.key.toLowerCase()); }
     else if (e.key === "/" && salen.length) {
       // El corte más cercano al cabezal
@@ -226,9 +275,16 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   }, []);
 
   const valores = (paso.valores ?? {}) as { radio?: string | null; verificar?: string[]; variaciones?: string[] };
-  const radioAlDia = !!valores.radio && valores.radio === linea1(tramos) && ms.has("radio.mp4");
+  const radioAlDia = !!valores.radio && valores.radio === linea1(unir(sec)) && ms.has("radio.mp4");
   const advertencias = (radioAlDia ? valores.verificar ?? [] : []).map((v) => ({ texto: v, t: parseFloat(v.replace(",", ".")) }));
-  const queda = duracion(tramos);
+  const queda = duracion(sec); // con un pedazo duplicado, más de lo que queda de las tomas
+  /** Ir al pedazo k de la tira: en radio.mp4, a donde empieza esa vez (un duplicado suena dos veces). */
+  const irPieza = (k: number) => { pausar(); if (modo === "radio") irVideo(duracion(sec.slice(0, k))); else { ir(sec[k][0]); pieza.current = k; } };
+  const actual = (() => {
+    if (modo === "radio") { let n = 0; return sec.findIndex(([a, b]) => (n += b - a) > t); }
+    const k = pieza.current;
+    return sec[k] && sec[k][0] <= t && t <= sec[k][1] ? k : sec.findIndex(([a, b]) => a <= t && t < b);
+  })();
   useEffect(() => { if (!radioAlDia) setModo((m) => (m === "radio" ? "corte" : m)); }, [radioAlDia]);
 
   if (!palabras) {
@@ -248,14 +304,15 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
             <h1 className="cartel text-[48px] 2xl:text-[72px] bajo:text-[30px]">{paso.nombre}</h1>
             <span className="pb-1.5 text-[14px] text-gris bajo:hidden">Paso 4 de 6 · 1.ª aprobación</span>
           </div>
-          <p className="text-[15px] text-gris">
-            Queda <span className="cifras text-[22px] text-papel">{minutos(queda)}</span> de <span className="cifras text-papel">{minutos(total)}</span> en {tramos.length} tramos.
-          </p>
+          <div className="flex items-baseline gap-1">
+            <p className="mr-auto text-[15px] text-gris">
+              Queda <span className="cifras text-[22px] text-papel">{minutos(queda)}</span> de <span className="cifras text-papel">{minutos(total)}</span> en {tramos.length} tramos.
+            </p>
+            <Historial teclas={false} puede={[atras.current.length > 0, adelante.current.length > 0]} deshacer={deshacer} rehacer={rehacer} />
+          </div>
           <div className="flex min-h-0 flex-col">
             <div className="mb-1 flex items-center gap-1">
               <h2 className="mr-auto text-[13px] font-semibold text-gris">Lo que sale ({salen.length})</h2>
-              <button onClick={deshacer} disabled={!atras.current.length} title="Deshacer (⌘Z)" aria-label="Deshacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Undo2 size={16} /></button>
-              <button onClick={rehacer} disabled={!adelante.current.length} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Redo2 size={16} /></button>
             </div>
             <label className="flex items-center gap-3 border-t border-raya py-2 text-[13px] text-gris">
               <span className="shrink-0">Pausas, como mucho</span>
@@ -266,7 +323,8 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
                 {pausa < SIN_ACORTAR ? `${seg(pausa)} s · ${ahorro.length ? `−${seg(duracion(ahorro))} s` : "ninguna"}` : "sin acortar"}
               </span>
             </label>
-            <ol className="min-h-0 overflow-y-auto pr-1">
+            <div className="min-h-0 overflow-y-auto pr-1">
+            <ol>
               {salen.map(([a, b]) => {
                 const m = motivo(a, b);
                 return (
@@ -283,6 +341,26 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
                 );
               })}
             </ol>
+            {mudos.length > 0 && (
+              <>
+                <h2 className="mt-3 mb-1 text-[13px] font-semibold text-gris">Sin sonido ({mudos.length})</h2>
+                <ol>
+                  {mudos.map(([a, b]) => (
+                    <li key={a} className="group flex items-stretch border-t border-raya hover:bg-tira">
+                      <button onClick={() => { pausar(); ir(Math.max(0, a - 1)); }} className="grid flex-1 grid-cols-[104px_1fr] gap-3 py-2 text-left text-[14px]">
+                        <span className="cifras text-[12.5px] leading-6 text-gris">{seg(a)}–{seg(b)}</span>
+                        <span className="text-papel/90">queda la imagen, sin su audio</span>
+                      </button>
+                      <button onClick={() => escucharEntre(a - 2, b + 2)} title="Escucharlo: 2 s antes y 2 s después" aria-label={`Escuchar el silencio ${seg(a)}–${seg(b)}`}
+                        className="px-1.5 text-gris opacity-40 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><Play size={14} /></button>
+                      <button onClick={() => silenciar(mudos.filter((m) => m[0] !== a))} title="Devolverle el sonido" aria-label={`Devolverle el sonido a ${seg(a)}–${seg(b)}`}
+                        className="px-2 text-gris opacity-40 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><X size={15} /></button>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+            </div>
             <Notas notas={notas} nueva={nueva} ir={(x) => { pausar(); ir(x); }} guardar={guardarNotas} cerrar={() => setNueva(undefined)} />
           </div>
         </section>
@@ -324,14 +402,17 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
           salen={salen.length} conMotivo={salen.filter(([a, b]) => motivo(a, b)).length} />
       </div>
 
-      {/* Abajo, de borde a borde: la onda con los tramos y la transcripción */}
+      {/* Abajo, de borde a borde: el orden en que suena, la onda con los tramos y la transcripción */}
+      <Orden sec={sec} palabras={palabras} actual={actual} cabezal={enTomas()} ordenar={ordenar} hayOrden={orden.length > 0} ir={irPieza} />
       <Linea
         picos={picos} total={total} tramos={tramos} motivo={motivo} t={modo === "radio" ? undefined : t}
         sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar} recuperar={recuperar} escuchar={escucharCorte} mirar={modo === "radio" ? () => {} : ir /* radio.mp4 no tiene lo que se está sumando */}
         notas={notas} puntos={conIman ? puntos : []} conIman={conIman} setConIman={setConIman} zoom={zoom}
+        herramienta={herramienta} setHerramienta={setHerramienta} mudos={mudos} fijos={sinAudio ? [] : tomasMudas} sinAudio={sinAudio}
+        silenciar={(a, b) => silenciar([...mudos, [a, b]])} sonar={(a) => silenciar(mudos.filter((m) => m[0] !== a))}
       />
       <Separador alto={alto} setAlto={setAlto} />
-      <Texto alto={alto} palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} picos={picos}
+      <Texto alto={alto} sinVoz={sinAudio || (proyecto.pasos.find((p) => p.id === "transcripcion")?.valores ?? {}).sin === true} palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} picos={picos}
         mover={(b, x) => cambiar(moverBorde(tramos, b.i, b.lado, x, total))} />
     </main>
   );
@@ -379,7 +460,7 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
   const aprobado = paso.estado === "aprobado";
 
   return (
-    <aside aria-label="Propuesta del agente de IA" className="flex min-h-0 flex-col gap-4">
+    <aside aria-label="Propuesta del agente de IA" className="flex min-h-0 flex-col gap-4 overflow-y-auto">
       <h2 className="text-[13px] font-semibold text-gris">Propuesta del agente de IA</h2>
       {paso.propuesta ? (
         <div className="min-h-0 overflow-y-auto">
@@ -463,6 +544,70 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
   );
 }
 
+/** El orden en que suena la versión radio: un cuadro por pedazo, de ancho según lo que dura. Se arrastran (o Alt ← →) para
+ *  cambiar el orden; «Partir» corta en dos el pedazo del cabezal y «Duplicar» suma una copia al lado, para moverla a otro lugar. */
+function Orden({ sec, palabras, actual, cabezal, ordenar, hayOrden, ir }: {
+  sec: Tramo[]; palabras: Palabra[]; actual: number; cabezal: number; ordenar: (n: Tramo[]) => void; hayOrden: boolean; ir: (k: number) => void;
+}) {
+  const [sel, setSel] = useState<number>();
+  const [arrastrado, setArrastrado] = useState<number>();
+  const [sobre, setSobre] = useState<number>();
+  const elegido = sel !== undefined && sel < sec.length ? sel : undefined;
+  // Suena más de una vez: otro pedazo tiene parte de lo mismo (un duplicado, aunque después se haya partido o achicado).
+  const repetido = (k: number) => sec.some(([a, b], i) => i !== k && Math.min(b, sec[k][1]) - Math.max(a, sec[k][0]) > CUADRO);
+  const mover = (de: number, a: number) => {
+    if (de === a || a < 0 || a >= sec.length) return;
+    const n = [...sec], [x] = n.splice(de, 1);
+    n.splice(a, 0, x);
+    ordenar(n); setSel(a);
+  };
+  const sePuedePartir = sec.some(([a, b]) => a + CUADRO < cabezal && cabezal < b - CUADRO);
+  const boton = "inline-flex items-center gap-1.5 rounded-[3px] px-2 py-1 text-[12.5px] text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-35";
+  return (
+    <div className="flex items-center gap-3 border-t border-raya bg-base py-1.5 pr-3 pl-6">
+      <span className="w-10 shrink-0 text-[12px] font-semibold text-gris" title="El orden en que suena la versión radio">Orden</span>
+      <ol aria-label="Orden de los pedazos" className="flex min-w-0 flex-1 gap-[3px] overflow-x-auto [scrollbar-width:thin]">
+        {sec.map(([a, b], k) => {
+          const movido = k > 0 && a < sec[k - 1][1] - CUADRO; // suena antes de algo que en el video va antes: una decisión, con lápiz
+          const copia = repetido(k);
+          const dice = palabras.find((w) => w.start >= a - 0.05 && w.start < b)?.text;
+          return (
+            <li key={k} style={{ flexGrow: b - a, flexBasis: 0 }} className="min-w-[48px]">
+              <button draggable aria-pressed={elegido === k}
+                onDragStart={(e) => { setArrastrado(k); e.dataTransfer.effectAllowed = "move"; }}
+                onDragOver={(e) => { e.preventDefault(); setSobre(k); }}
+                onDragLeave={() => setSobre((x) => (x === k ? undefined : x))}
+                onDrop={(e) => { e.preventDefault(); if (arrastrado !== undefined) mover(arrastrado, k); setArrastrado(undefined); setSobre(undefined); }}
+                onDragEnd={() => { setArrastrado(undefined); setSobre(undefined); }}
+                onClick={() => { setSel(k); ir(k); }}
+                onKeyDown={(e) => { if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); mover(k, k + (e.key === "ArrowLeft" ? -1 : 1)); } }}
+                title={`${k + 1}. ${reloj(a)}–${reloj(b)}${dice ? ` · «${dice}…»` : ""}${copia ? " · repetido" : ""}${movido ? " · movido" : ""}\nArrastralo (o Alt ← →) para cambiarlo de lugar`}
+                aria-label={`Pedazo ${k + 1}: ${reloj(a)} a ${reloj(b)}${copia ? ", repetido" : ""}`}
+                className={`relative flex h-8 w-full cursor-grab items-center gap-1.5 overflow-hidden rounded-[2px] px-1.5 text-left text-[11.5px] whitespace-nowrap transition-colors bajo:h-7 ${
+                  actual === k ? "bg-cuadro-vivo text-papel" : "bg-cuadro text-gris hover:text-papel"} ${elegido === k ? "outline-2 -outline-offset-2 outline-papel" : ""} ${arrastrado === k ? "opacity-40" : ""}`}>
+                {sobre === k && arrastrado !== undefined && arrastrado !== k && <span className={`absolute inset-y-0 w-[3px] bg-lapiz ${arrastrado < k ? "right-0" : "left-0"}`} />}
+                {movido && <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] bg-lapiz" />}
+                <span className="cifras shrink-0">{k + 1}</span>
+                {copia && <Copy size={11} className="shrink-0 text-lapiz" />}
+                <span className="truncate">{dice ?? minutos(a)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <div role="toolbar" aria-label="Orden" className="flex shrink-0 items-center">
+        <button disabled={!sePuedePartir} onClick={() => ordenar(partir(sec, cabezal))} title="Partir en dos el pedazo donde está el cabezal (P): así movés o duplicás solo una parte" className={boton}><SplitSquareHorizontal size={14} />Partir</button>
+        <button disabled={elegido === undefined} onClick={() => { const n = [...sec]; n.splice(elegido! + 1, 0, [...sec[elegido!]] as Tramo); ordenar(n); setSel(elegido! + 1); }}
+          title="Duplicar el pedazo elegido: la copia queda al lado, arrastrala adonde vaya" className={boton}><Copy size={13} />Duplicar</button>
+        {elegido !== undefined && repetido(elegido) && (
+          <button onClick={() => { ordenar(sec.filter((_, i) => i !== elegido)); setSel(undefined); }} title="Sacar esta copia (el pedazo sigue sonando en su otro lugar)" className={boton}><X size={14} />Sacar copia</button>
+        )}
+        {hayOrden && <button onClick={() => { ordenar([]); setSel(undefined); }} title="Volver al orden del video: sin pedazos movidos ni copias" className={boton}><RotateCcw size={13} />Orden del video</button>}
+      </div>
+    </div>
+  );
+}
+
 /** Las notas para el agente: dónde y qué. Se escriben con M; tocar una lleva el video ahí. */
 function Notas({ notas, nueva, ir, guardar, cerrar }: { notas: Nota[]; nueva?: number; ir: (t: number) => void; guardar: (n: Nota[]) => void; cerrar: () => void }) {
   const [texto, setTexto] = useState("");
@@ -500,7 +645,9 @@ const BOTON_ONDA = "grid size-6 place-items-center rounded-[3px] text-gris hover
 
 /** La onda del video: lo que sale, oscuro y tachado con lápiz; los bordes de cada tramo se arrastran. Con zoom, la onda
  *  se desplaza y el lienzo dibuja solo lo que se ve. */
-function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar, escuchar, mirar, notas, puntos, conIman, setConIman, zoom: mando }: {
+function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar, escuchar, mirar, notas, puntos, conIman, setConIman, zoom: mando, herramienta, setHerramienta, mudos, fijos, sinAudio, silenciar, sonar }: {
+  herramienta: Herramienta; setHerramienta: (f: (h: Herramienta) => Herramienta) => void; mudos: Tramo[]; fijos: Tramo[]; sinAudio: boolean;
+  silenciar: (a: number, b: number) => void; sonar: (a: number) => void;
   picos: number[]; total: number; tramos: Tramo[]; motivo: (a: number, b: number) => string | undefined; t?: number;
   sel?: Borde; elegir: (b?: Borde) => void; ir: (t: number) => void; advertencias: { texto: string; t: number }[];
   cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void; recuperar: (a: number, b: number) => void; escuchar: (a: number, b: number) => void; mirar: (t: number) => void;
@@ -519,7 +666,9 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
   const soltarMarca = () => {
     if (!marca) return;
     const [a, b] = [Math.min(...marca), Math.max(...marca)];
-    if (b - a >= 0.1) cortar(Math.max(0, a), Math.min(total, b)); else ir(marca[0]); // un clic sin arrastrar: ir ahí
+    if (b - a < 0.1) ir(marca[0]); // un clic sin arrastrar: ir ahí
+    else if (herramienta === "silenciar") silenciar(Math.max(0, a), Math.min(total, b));
+    else cortar(Math.max(0, a), Math.min(total, b));
     setMarca(undefined);
   };
   const ver = arrastre?.vista ?? tramos;
@@ -642,9 +791,24 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
             ))}
             {marca && Math.abs(marca[1] - marca[0]) >= 0.1 && (
               <div className="pointer-events-none absolute inset-y-0 z-20 border-x-2 border-lapiz bg-lapiz/20" style={{ left: pct(Math.min(...marca)), width: pct(Math.abs(marca[1] - marca[0])) }}>
-                <span className="cifras absolute -top-5 left-0 whitespace-nowrap text-[11px] text-lapiz">cortar {reloj(Math.abs(marca[1] - marca[0]))}</span>
+                <span className="cifras absolute -top-5 left-0 whitespace-nowrap text-[11px] text-lapiz">{herramienta === "silenciar" ? "silenciar" : "cortar"} {reloj(Math.abs(marca[1] - marca[0]))}</span>
               </div>
             )}
+            {/* Sin sonido: rayado encima de la onda. Los del Paso 1 (tomas silenciadas) no se sacan desde acá. */}
+            {(sinAudio ? [[0, total] as Tramo] : [...fijos, ...mudos]).map(([a, b], k) => {
+              const fijo = sinAudio || k < fijos.length, fin = Math.min(b, total);
+              return (
+                <div key={`m${k}-${a}`} title={sinAudio ? "Sin audio (Paso 2): el video sale mudo" : fijo ? "Toma sin audio (Paso 1)" : "Sin sonido: queda la imagen"}
+                  className="group/mudo pointer-events-none absolute inset-y-0 border-x border-gris/40 bg-[repeating-linear-gradient(135deg,rgb(163_163_170/0.22)_0_2px,transparent_2px_7px)]"
+                  style={{ left: pct(a), width: pct(Math.max(0, fin - a)) }}>
+                  <span className="absolute bottom-0.5 left-1 flex items-center gap-1 text-gris"><VolumeX size={11} /></span>
+                  {!fijo && !arrastre && (
+                    <button onClick={() => sonar(a)} title="Devolverle el sonido" aria-label={`Devolverle el sonido a ${reloj(a)}–${reloj(b)}`}
+                      className="pointer-events-auto absolute right-0.5 bottom-0.5 z-10 grid size-4 place-items-center rounded-full bg-base text-papel opacity-0 ring-1 ring-raya-fuerte group-hover/mudo:opacity-100 focus-visible:opacity-100 hover:opacity-100"><X size={10} /></button>
+                  )}
+                </div>
+              );
+            })}
             {advertencias.map((a) => (
               <span key={a.texto} title={a.texto} className="absolute -top-1 size-2.5 -translate-x-1/2 rotate-45 bg-lapiz" style={{ left: pct(a.t) }} />
             ))}
@@ -690,6 +854,9 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
         <button onClick={() => mando.current?.("todo")} disabled={zoom <= 1} title="Ver todo (⇧Z)" aria-label="Ver todo" className={BOTON_ONDA}><Maximize2 size={14} /></button>
         <button onClick={() => setConIman((x) => !x)} aria-pressed={conIman} title={`Imán ${conIman ? "prendido" : "apagado"}: los bordes se pegan a silencios y palabras (N; Alt al arrastrar lo suelta)`} aria-label="Imán"
           className={`${BOTON_ONDA} ${conIman ? "bg-cuadro-vivo text-papel" : ""}`}><Magnet size={14} /></button>
+        {!sinAudio && <button onClick={() => setHerramienta((h) => (h === "cortar" ? "silenciar" : "cortar"))} aria-pressed={herramienta === "silenciar"}
+          title={herramienta === "silenciar" ? "Arrastrar sobre la onda silencia (S para volver a cortar)" : "Arrastrar sobre la onda corta (S para silenciar en vez de cortar)"} aria-label="Silenciar al arrastrar"
+          className={`${BOTON_ONDA} col-span-2 w-full ${herramienta === "silenciar" ? "bg-papel text-base hover:bg-papel hover:text-base" : ""}`}><VolumeX size={14} /></button>}
         <span className="cifras col-span-2 text-center text-[10.5px] text-gris">{zoom > 1 ? `×${zoom < 10 ? zoom.toFixed(1).replace(".0", "") : Math.round(zoom)}` : ""}</span>
       </div>
     </div>
@@ -716,8 +883,8 @@ function Separador({ alto, setAlto }: { alto: number; setAlto: (n: number) => vo
   );
 }
 
-function Texto({ alto, palabras, tramos, salen, motivo, t, tocar, mover, picos }: {
-  alto: number; palabras: Palabra[]; tramos: Tramo[]; salen: Tramo[]; motivo: (a: number, b: number) => string | undefined; t: number;
+function Texto({ alto, sinVoz, palabras, tramos, salen, motivo, t, tocar, mover, picos }: {
+  alto: number; sinVoz: boolean; palabras: Palabra[]; tramos: Tramo[]; salen: Tramo[]; motivo: (a: number, b: number) => string | undefined; t: number;
   tocar: (i: number, tramo: boolean) => boolean; mover: (b: Borde, x: number) => void; picos: number[];
 }) {
   const marcas = new Map<number, string>(); // índice de la palabra → motivo del corte que empieza justo antes
@@ -782,7 +949,8 @@ function Texto({ alto, palabras, tramos, salen, motivo, t, tocar, mover, picos }
       ) : (
         <p className="sticky top-0 z-10 -mx-6 mb-1 bg-tira px-6 pt-1 text-[12.5px] leading-6 text-gris">
           {palabras.length ? <>Para cortar: tocá una palabra (otra vez la recupera) · <span className="text-papel">Mayús</span> + clic saca todo desde la última que tocaste · arrastrá sobre la onda para cortar una pausa o un tramo · <span className="text-papel underline decoration-lapiz decoration-dotted decoration-2 underline-offset-4">subrayada</span>: el corte cae dentro de esa palabra, tocala para decidir.</>
-            : <>No se detectaron palabras en este video: cortá arrastrando sobre la onda. Si tiene voz, volvé al Paso 3 y transcribilo de nuevo.</>}
+            : sinVoz ? <>Video sin transcripción: cortá arrastrando sobre la onda y ordená los pedazos en la tira «Orden». El ritmo lo pone la música en HyperFrames.</>
+              : <>No se detectaron palabras en este video: cortá arrastrando sobre la onda. Si tiene voz, volvé al Paso 3 y transcribilo de nuevo.</>}
         </p>
       )}
       {palabras.map((w, i) => {

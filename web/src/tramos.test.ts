@@ -83,3 +83,30 @@ test("silencios, imán y acortar pausas", () => {
   // una pausa pegada a un corte no se toca
   expect(acortarPausas([[0, 1.5], [3, 4]], q, 0.5).sacado).toEqual([]);
 });
+
+test("orden: mover, duplicar y lo que queda suelto", async () => {
+  const { secuencia, unir, enOrden, partir, enRadio } = await import("./tramos");
+  const t: Tramo[] = [[0, 4], [6, 10]];
+  expect(secuencia(t, null)).toEqual(t);
+  // El chiste (7–9) primero y también en su lugar: duplicado
+  const o: Tramo[] = [[7, 9], [0, 4], [6, 7], [7, 9], [9, 10]];
+  const s = secuencia(t, o);
+  expect(s).toEqual(o);
+  expect(enOrden(s)).toBe(false);
+  expect(unir(s)).toEqual([[7, 9], [0, 4], [6, 10]]);
+  expect(enRadio(s, [7.5, 8])).toEqual([[0.5, 1], [7.5, 8]]); // suena dos veces
+  expect(aRadio(s, 8)).toBeCloseTo(1); // la primera
+  expect(deRadio(s, 2.5)).toBeCloseTo(0.5);
+  // Un corte nuevo adentro de un pedazo lo achica en todas sus copias
+  expect(secuencia([[0, 4], [6, 8.5], [8.8, 10]], o)).toEqual([[7, 8.5], [8.8, 9], [0, 4], [6, 7], [7, 8.5], [8.8, 9], [9, 10]]);
+  // Un tramo recuperado que ningún pedazo cubre va detrás del que lo precede en el video
+  expect(secuencia([[0, 4], [4.5, 5], [6, 10]], [[6, 10], [0, 4]])).toEqual([[6, 10], [0, 4], [4.5, 5]]);
+  expect(partir([[0, 4], [6, 10]], 2)).toEqual([[0, 2], [2, 4], [6, 10]]);
+  expect(enOrden(partir(t, 2))).toBe(true);
+});
+
+test("aRadio en un hueco con pedazos movidos: donde empieza el pedazo que sigue en las tomas", () => {
+  expect(aRadio([[0, 4], [6, 10]], 5)).toBe(4); // en orden: lo que queda antes
+  expect(aRadio([[6, 10], [0, 4]], 5)).toBe(0); // movido: el de 6 suena primero
+  expect(aRadio([[6, 10], [0, 4]], 11)).toBe(8);
+});

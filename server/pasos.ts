@@ -13,27 +13,27 @@ export const PASOS: PasoDef[] = [
   {
     id: "tomas", nombre: "Tomas", hace: "Une las tomas, pasa el HDR del iPhone a SDR y las lleva a 30 fps.",
     archivos: [["tomas-original.mp4", "tomas.mp4"]], video: ["tomas-original.mp4", "tomas.mp4"], pedido: "prepará las tomas",
-    tocar: ["Ver las tomas en orden, con su duración y dónde empieza cada una.", "Reordenarlas o sacar una y volver a prepararlas."],
+    tocar: ["Elegir qué audio usa el video: voz, música y voz, o sin audio.", "Ver las tomas en orden, con su duración y dónde empieza cada una.", "Reordenarlas, sacar una o sacarle el audio a una."],
   },
   {
     id: "audio", nombre: "Audio", hace: "Limpia la voz: reducción de ruido, ecualización, compresión y −20 LUFS.",
     archivos: ["tomas.mp4"], video: ["tomas.mp4"], pedido: "limpiá la voz",
-    tocar: ["Elegir entre original, suave y fuerte.", "Mover las barras de reducción y de retoque y comparar 10 s contra el original."],
+    tocar: ["Elegir entre original, suave, fuerte o sin audio.", "Mover las barras de reducción y de retoque y comparar 10 s contra el original."],
   },
   {
     id: "transcripcion", nombre: "Transcripción", hace: "Transcribe palabra por palabra con Parakeet y aplica las correcciones de la marca.",
     archivos: ["tomas.json"], video: ["tomas.mp4"], pedido: "transcribí las tomas",
-    tocar: ["Leer el texto con sus tiempos.", "Corregir una palabra; si es un nombre propio, se suma a las correcciones de la marca."],
+    tocar: ["Leer el texto con sus tiempos.", "Corregir una palabra; si es un nombre propio, se suma a las correcciones de la marca.", "Seguir sin transcripción si el video no tiene voz."],
   },
   {
     id: "cortes", nombre: "Cortes", ok: "1.ª aprobación", hace: "Propone qué queda y qué sale de la versión radio, con un motivo por corte.",
     archivos: ["cortes.txt", "radio.mp4", "radio.json"], video: ["radio.mp4", "tomas.mp4"], pedido: "proponé los cortes",
-    tocar: ["Ver lo que sale tachado, con su motivo.", "Tocar una palabra para recuperarla y mover los bordes cuadro a cuadro.", "Armar la versión radio y ver las advertencias de la verificación en su lugar."],
+    tocar: ["Ver lo que sale tachado, con su motivo.", "Tocar una palabra para recuperarla y mover los bordes cuadro a cuadro.", "Silenciar un tramo, y mover, partir o duplicar pedazos.", "Armar la versión radio y ver las advertencias de la verificación en su lugar."],
   },
   {
     id: "color", nombre: "Color", hace: "Un preset y ajustes de color, en vivo sobre el video cortado.",
     archivos: ["color.cube"], video: ["radio.mp4"], pedido: "proponé el color",
-    tocar: ["Elegir un preset y ajustar temperatura, exposición, contraste, saturación y curvas.", "Comparar antes y después en vivo."],
+    tocar: ["Elegir un preset y ajustar temperatura, exposición, contraste, saturación y curvas.", "Darle otro look a un pedazo del video, en la misma tira de Cortes.", "Comparar antes y después en vivo."],
   },
   {
     id: "hyperframes", nombre: "HyperFrames", ok: "2.ª aprobación", hace: "Pasa el corte con su color y la transcripción a la plantilla de la marca.",
@@ -63,7 +63,10 @@ export function leerPasos(raiz: string) {
       error = e instanceof z.ZodError ? textoZod(e) : (e as Error).message;
     }
   }
-  return { error, cambios: datos.cambios, pasos: PASOS.map((d) => ({ ...d, ...(datos.pasos[d.id] ?? vacio) })) }; // Paso descarta claves de más: no pisa la definición
+  const pasos = PASOS.map((d) => ({ ...d, ...(datos.pasos[d.id] ?? vacio) })); // Paso descarta claves de más: no pisa la definición
+  // Un video sin audio (elegido en el Paso 1) no necesita limpiar la voz ni transcribirla: esos pasos no frenan a los otros.
+  const sinAudio = pasos.find((p) => p.id === "tomas")?.valores?.audio === "sin";
+  return { error, cambios: datos.cambios, pasos: pasos.map((p) => ({ ...p, sobra: sinAudio && (p.id === "audio" || p.id === "transcripcion") })) };
 }
 
 export type Proyecto = ReturnType<typeof leerPasos> & { nombre: string; carpeta: string; marca: string; archivos: { nombre: string; bytes: number; ms: number }[]; crudos: string[]; proceso?: Trabajo };

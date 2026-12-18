@@ -5,15 +5,15 @@ import { parseArgs } from "node:util";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { cp } from "node:fs/promises";
 import { homedir } from "node:os";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
 import { z } from "zod";
 import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
 import { anotarPaso, guardarMarca, leerPasos, marcaGuardada, textoZod, type Proyecto } from "./pasos";
-import { aRadio, duracion, linea1, masRuido, minutos } from "../web/src/tramos";
-import { aCube, hornear, igualadas, LOOKS, MAX_TOMAS, N, RANGOS } from "../web/src/lut";
-import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
+import { aRadio, deRadio, duracion, enOrden, enRadio, linea1, masRuido, minutos, secuencia, sumar, unir, type Tramo as T } from "../web/src/tramos";
+import { aCube, conParte, hornear, igualadas, LOOKS, MAX_PARTES, MAX_TOMAS, N, RANGOS, tramosDeColor } from "../web/src/lut";
+import { ArchivoMal, Cortes, escribirCortes, leerCortes, Tramo } from "./cortes";
 import { onda } from "./onda";
-import { contenido, filtroColor } from "./hyperframes";
+import { contenido, filtroColor, type Segmento } from "./hyperframes";
 import { avisos, cancelar, empezar, trabajo as proceso, WIN } from "./procesos";
 
 const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { marca: { type: "string" } } });
@@ -126,6 +126,30 @@ const inicios = () => { const r = Inicios.safeParse(valores("tomas").inicios); r
 const corriendo = (c: Context) => (proceso()?.estado === "corriendo" ? c.json({ error: "esperá a que termine el proceso que corre" }, 423) : undefined); // 423: ocupado, distinto de los demás 409
 const arrancado = (c: Context, ok: boolean) => (ok ? c.json({ ok }) : c.json({ error: "ya hay un proceso corriendo" }, 423));
 
+// Orden de los tramos (Cortes): los pedazos en el orden en que suenan, con repetidos si se duplicó uno. Sin orden, el del video.
+const Pedazos = z.array(Tramo).max(100);
+const leidos = (x: unknown) => { const r = Pedazos.safeParse(x); return r.success ? r.data : []; };
+const ordenCortes = () => leidos(valores("cortes").orden);
+/** Lo que suena en radio.mp4, en orden y con los pedazos seguidos ya unidos. Su línea es la «radio» de pasos.json. */
+const sonando = (tramos: T[]) => unir(secuencia(tramos, ordenCortes()));
+/** Si un paso ya tenía algo, queda para rehacer (lo que cambió solo lo afecta a él, no a los del medio). */
+const desactualizar = (id: string) => {
+  if ((leerPasos(raiz).pasos.find((p) => p.id === id)?.estado ?? "pendiente") !== "pendiente") anotarPaso(raiz, id, { estado: "desactualizado" });
+};
+const INF = 1e6; // la última toma va hasta el final
+/** Dónde no suena nada en radio.mp4: todo el video («Sin audio» en el Paso 2), las tomas silenciadas en el Paso 1 y los
+ *  tramos silenciados en Cortes. Se aplica al pasar a HyperFrames, como el color. */
+function mudos(s: T[]): T[] {
+  if (valores("audio").preset === "sin" || valores("tomas").audio === "sin") return [[0, duracion(s)]];
+  // Las tomas como están en tomas.mp4: si después se reordenaron sin prepararlas de nuevo, valen las de «preparadas».
+  const t = valores("tomas") as { orden?: unknown; mudas?: unknown; preparadas?: { orden?: unknown; inicios?: unknown } };
+  const prep = inicios() ? { orden: t.orden, inicios: inicios() } : t.preparadas;
+  const p = Inicios.safeParse(prep?.inicios), ini = p.success && p.data ? p.data : [];
+  const orden = Array.isArray(prep?.orden) ? prep.orden : [], mudas = Array.isArray(t.mudas) ? t.mudas : [];
+  const tomas = orden.flatMap((n, i): T[] => (mudas.includes(n) && ini[i] !== undefined ? [[ini[i], ini[i + 1] ?? INF]] : []));
+  return [...tomas, ...leidos(valores("cortes").silencios)].flatMap((r) => enRadio(s, r)).reduce<T[]>((n, [a, b]) => sumar(n, a, b), []);
+}
+
 app.get("/api/palabras", (c) => {
   if (!existsSync(enTrabajo("tomas.json"))) return c.json({ error: "falta trabajo/tomas.json (Paso 3)" }, 404);
   return c.json(palabras(JSON.parse(readFileSync(enTrabajo("tomas.json"), "utf8"))));
@@ -160,23 +184,75 @@ app.put("/api/cortes/notas", async (c) => {
   return c.json({ ok: true });
 });
 
+app.put("/api/cortes/orden", async (c) => {
+  const espera = corriendo(c); // al terminar, la versión radio anotaría el orden de antes
+  if (espera) return espera;
+  const { orden } = z.object({ orden: Pedazos }).parse(await c.req.json());
+  if (JSON.stringify(orden) === JSON.stringify(ordenCortes())) return c.json({ ok: true });
+  anotarPaso(raiz, "cortes", { estado: "cambiado", valores: { orden }, que: orden.length ? `ordenó ${orden.length} pedazos` : "volvió al orden del video" });
+  return c.json({ ok: true });
+});
+
+// Tramos que quedan en el video pero sin sonido (el chiste se oye, el resto va con la música de HyperFrames).
+app.put("/api/cortes/silencios", async (c) => {
+  const espera = corriendo(c); // al terminar, HyperFrames taparía el «desactualizado»
+  if (espera) return espera;
+  const { silencios } = z.object({ silencios: Pedazos }).parse(await c.req.json());
+  const n = silencios.sort((x, y) => x[0] - y[0]).reduce<T[]>((m, [a, b]) => sumar(m, a, b), []);
+  anotarPaso(raiz, "cortes", { valores: { silencios: n }, que: n.length ? `${n.length} ${n.length === 1 ? "tramo" : "tramos"} sin sonido` : "sin tramos silenciados" });
+  desactualizar("hyperframes");
+  return c.json({ ok: true });
+});
+
 app.post("/api/cortes/radio", (c) => {
   const cortes = cortesActuales();
   if (!cortes) return c.json({ error: "todavía no hay cortes.txt" }, 409);
-  const tramos = linea1(cortes.tramos);
+  const tramos = linea1(cortes.tramos), s = sonando(cortes.tramos), reordenar = !enOrden(s);
   // Rutas absolutas y ya revisadas (las que se escriben, con permiso de escritura: un enlace a crudos/ o afuera se rechaza).
   // Los scripts corren desde su carpeta, no desde la del video: cortar.sh busca transcript-cut también en ./.claude/.
   const [tomas, tomasJson] = [enTrabajo("tomas.mp4"), enTrabajo("tomas.json")];
   const [radio, radioJson] = [ruta(raiz, "trabajo/radio.mp4", { escribir: true }), ruta(raiz, "trabajo/radio.json", { escribir: true })];
-  const ok = empezar("cortes", ["Cortando", "Transcribiendo el corte", "Verificando"], S, async (etapa) => {
+  // Con otro orden (o un pedazo duplicado): cortar.sh arma el corte en el orden del video para transcribirlo y verificarlo,
+  // y después la Mesa pega los pedazos en su orden desde tomas.mp4 (un solo encode del video que queda).
+  const [corte, corteJson, ordenado] = ["trabajo/.mesa/corte.mp4", "trabajo/.mesa/corte.json", "trabajo/.mesa/radio.mp4"].map((r) => ruta(raiz, r, { escribir: true }));
+  mkdirSync(dirname(corte), { recursive: true });
+  // Sin palabras (música, un video sin voz) no hay nada que transcribir ni verificar.
+  const conVoz = palabras(JSON.parse(readFileSync(tomasJson, "utf8"))).length > 0;
+  const etapas = [...(conVoz || !reordenar ? ["Cortando"] : []), ...(conVoz ? ["Transcribiendo el corte", "Verificando"] : []), ...(reordenar ? ["Pegando los pedazos en su orden"] : [])];
+  const ok = empezar("cortes", etapas, S, async (etapa) => {
+    let i = 0;
     anotarPaso(raiz, "cortes", { valores: { radio: null, verificar: [], variaciones: [] } }); // si se corta a mitad, radio.mp4 no vale
-    await etapa(0, [`${S}/cortar.sh`, tomas, tomasJson, tramos, radio]);
-    await etapa(1, [`${S}/transcribir.sh`, radio, radioJson, ...correcciones()]);
-    const sal = await etapa(2, ["python3", `${S}/palabras.py`, "verificar", tomasJson, tramos, radioJson], [0, 1]);
-    // palabras.py sale con 1 si encontró palabras perdidas, pero también si se cayó: sin su resumen no hay verificación.
-    if (!/esperadas \d+ · en el corte \d+/.test(sal)) throw new Error("la verificación no terminó (palabras.py no dio su resumen)");
-    const tras = (clave: string) => sal.split("\n").filter((l) => l.includes(clave)).map((l) => l.slice(l.indexOf(clave) + clave.length).trim());
-    anotarPaso(raiz, "cortes", { valores: { radio: tramos, verificar: tras("corregir el tramo:"), variaciones: tras("si hay dudas):") }, que: `armó la versión radio (${queda(cortes.tramos)})` });
+    const [video, json] = reordenar ? [corte, corteJson] : [radio, radioJson];
+    if (conVoz || !reordenar) await etapa(i++, [`${S}/cortar.sh`, tomas, tomasJson, tramos, video]);
+    let verificar: string[] = [], variaciones: string[] = [];
+    if (conVoz) {
+      await etapa(i++, [`${S}/transcribir.sh`, video, json, ...correcciones()]);
+      const sal = await etapa(i++, ["python3", `${S}/palabras.py`, "verificar", tomasJson, tramos, json], [0, 1]);
+      // palabras.py sale con 1 si encontró palabras perdidas, pero también si se cayó: sin su resumen no hay verificación.
+      if (!/esperadas \d+ · en el corte \d+/.test(sal)) throw new Error("la verificación no terminó (palabras.py no dio su resumen)");
+      const tras = (clave: string) => sal.split("\n").filter((l) => l.includes(clave)).map((l) => l.slice(l.indexOf(clave) + clave.length).trim());
+      [verificar, variaciones] = [tras("corregir el tramo:"), tras("si hay dudas):")];
+    } else escribirArchivo(raiz, `trabajo/${reordenar ? ".mesa/corte.json" : "radio.json"}`, JSON.stringify({ words: [] }) + "\n");
+    if (reordenar) {
+      // Una entrada por pedazo (con -ss, que es exacto al recodificar): con una sola, ffmpeg guardaría en memoria cada cuadro
+      // de lo que suena después hasta llegarle el turno (gigas con un pedazo del final puesto al principio).
+      const entradas = s.flatMap(([a, b]) => ["-ss", String(a), "-t", String(Math.round((b - a) * 1000) / 1000), "-i", tomas]);
+      const partes = s.map((_, k) => `[${k}:v]setpts=PTS-STARTPTS[v${k}];[${k}:a]asetpts=PTS-STARTPTS[a${k}]`);
+      const grafo = `${partes.join(";")};${s.map((_, k) => `[v${k}][a${k}]`).join("")}concat=n=${s.length}:v=1:a=1[v][a]`;
+      await etapa(i, ["ffmpeg", "-v", "error", "-y", ...entradas, "-filter_complex", grafo, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", ordenado]);
+      // Las palabras del corte en orden, llevadas a su lugar en cada pedazo (en todas sus copias).
+      const enTomas = palabras(JSON.parse(readFileSync(corteJson, "utf8"))).map((w) => ({ text: w.text, start: deRadio(cortes.tramos, w.start), end: deRadio(cortes.tramos, w.end) }));
+      let n = 0;
+      const words = s.flatMap(([a, b]) => {
+        const aca = enTomas.filter((w) => a <= (w.start + w.end) / 2 && (w.start + w.end) / 2 < b).map((w) => ({ text: w.text, start: n + Math.max(0, w.start - a), end: n + Math.min(b, w.end) - a }));
+        n += b - a;
+        return aca;
+      });
+      escribirArchivo(raiz, "trabajo/radio.json", JSON.stringify({ words }) + "\n");
+      renameSync(ordenado, radio);
+    }
+    anotarPaso(raiz, "cortes", { valores: { radio: linea1(s), verificar, variaciones }, que: `armó la versión radio (${minutos(duracion(s))}${reordenar ? ", en otro orden" : ""})` });
   });
   return arrancado(c, ok);
 });
@@ -238,6 +314,54 @@ app.put("/api/tomas", async (c) => {
   return c.json({ ok: true });
 });
 
+// ¿Qué audio usa el video? Lo elige quien edita (o el agente por chat) y orienta los Pasos 2 y 3; no cambia ningún archivo.
+const MODOS = ["voz", "mixto", "sin"] as const;
+app.put("/api/tomas/audio", async (c) => {
+  const espera = corriendo(c); // al terminar, HyperFrames taparía el «desactualizado»
+  if (espera) return espera;
+  const { audio } = z.object({ audio: z.enum(MODOS) }).parse(await c.req.json());
+  const antes = valores("tomas").audio ?? "voz";
+  anotarPaso(raiz, "tomas", { valores: { audio }, que: `audio del video: ${{ voz: "voz", mixto: "música y algo de voz", sin: "sin audio" }[audio]}` });
+  // Sin audio: lo que harían los Pasos 2 y 3 lo arma la Mesa sola. Con otro, lo que ya se hizo y no va con él queda para
+  // rehacer: así la tira de pasos muestra qué falta.
+  if (audio === "sin") armarSinAudio(false);
+  else if (audio !== antes) {
+    const preset = valores("audio").preset, sinTexto = valores("transcripcion").sin === true;
+    if (audio === "mixto" ? preset !== "original" : preset === "sin") desactualizar("audio");
+    if (sinTexto) desactualizar("transcripcion");
+  }
+  return c.json({ ok: true });
+});
+// Tomas sin sonido: quedan en el video, pero sin su audio (se aplica al pasar a HyperFrames).
+app.put("/api/tomas/mudas", async (c) => {
+  const espera = corriendo(c); // al terminar, HyperFrames taparía el «desactualizado»
+  if (espera) return espera;
+  const { mudas } = z.object({ mudas: z.array(z.string()).max(200) }).parse(await c.req.json());
+  const hay = crudos();
+  if (mudas.some((n) => !hay.includes(n))) return c.json({ error: "esas tomas no están en crudos/" }, 400);
+  anotarPaso(raiz, "tomas", { valores: { mudas }, que: mudas.length ? `sin audio: ${mudas.join(", ")}` : "todas las tomas con su audio" });
+  desactualizar("hyperframes");
+  return c.json({ ok: true });
+});
+
+/** Sin audio no hay voz que limpiar ni transcribir: tomas.mp4 es tomas-original.mp4 (sale mudo igual, y la onda del audio
+ *  original sirve para cortar) y la transcripción queda vacía. Con `rehacer` se pisan (las tomas se prepararon de nuevo);
+ *  si no, se arma solo lo que falta (una transcripción hecha a propósito, «Transcribir igual», queda). */
+function armarSinAudio(rehacer: boolean) {
+  if (valores("tomas").audio !== "sin" || !existsSync(enTrabajo("tomas-original.mp4"))) return;
+  if (rehacer || !existsSync(enTrabajo("tomas.mp4"))) {
+    const [tmp, final] = [ruta(raiz, "trabajo/.mesa/tomas.mp4", { escribir: true }), ruta(raiz, "trabajo/tomas.mp4", { escribir: true })];
+    mkdirSync(dirname(tmp), { recursive: true });
+    copyFileSync(enTrabajo("tomas-original.mp4"), tmp, constants.COPYFILE_FICLONE); // en APFS es un clon: no ocupa lugar
+    renameSync(tmp, final);
+    anotarPaso(raiz, "audio", { estado: "aprobado", valores: { preset: "sin" }, que: "sin audio: no hace falta limpiar la voz" });
+  }
+  if (rehacer || !existsSync(enTrabajo("tomas.json"))) {
+    escribirArchivo(raiz, "trabajo/tomas.json", '{"words":[]}\n');
+    anotarPaso(raiz, "transcripcion", { estado: "aprobado", valores: { palabras: 0, sin: true }, que: "sin audio: no hace falta transcribir" });
+  }
+}
+
 app.post("/api/tomas/preparar", (c) => {
   const lista = orden();
   if (!lista.length) return c.json({ error: "no hay tomas en crudos/" }, 409);
@@ -251,20 +375,23 @@ app.post("/api/tomas/preparar", (c) => {
     const inicios = [...sal.matchAll(/empieza en +([\d.]+) s$/gm)].map((m) => Number(m[1]));
     if (inicios.length !== lista.length) throw new Error("preparar.sh no dijo dónde empieza cada toma");
     anotarPaso(raiz, "tomas", { estado: "aprobado", siguientes: true, valores: { orden: lista, inicios, preparadas: { orden: lista, inicios } }, que: `preparó ${lista.length} tomas` });
+    armarSinAudio(true); // en este orden nuevo: el tomas.mp4 y la transcripción de antes ya no sirven
   });
   return arrancado(c, ok);
 });
 
 // Paso 2 Audio: tomas-original.mp4 → tomas.mp4 con la voz limpia (o el audio original), sin recomprimir el video.
 // Limpieza = tope de reducción en dB (deep-filter) y retoque 0–1 (ecualización y compresión de limpiar-voz).
-const Limpieza = z.object({ original: z.boolean().default(false), reduccion: z.number().int().min(0).max(100), retoque: z.number().min(0).max(1) });
+// sin: el video sale mudo (va con música en HyperFrames). tomas.mp4 lleva igual el audio original nivelado: la onda sirve para cortar.
+const Limpieza = z.object({ original: z.boolean().default(false), sin: z.boolean().default(false), reduccion: z.number().int().min(0).max(100), retoque: z.number().min(0).max(1) });
 type L = z.infer<typeof Limpieza>;
 const args = (l: L) => [String(l.reduccion), String(Math.round(l.retoque * 100) / 100)];
-const descripcion = (l: L) => (l.original ? "voz original" : `reducción ${l.reduccion} dB, retoque ${Math.round(l.retoque * 100)} %`);
+const descripcion = (l: L) => (l.sin ? "sin audio" : l.original ? "voz original" : `reducción ${l.reduccion} dB, retoque ${Math.round(l.retoque * 100)} %`);
 const sinOriginal = (c: Context) => (existsSync(enTrabajo("tomas-original.mp4")) ? undefined : c.json({ error: "primero prepará las tomas (Paso 1)" }, 409));
 
 app.post("/api/audio", async (c) => {
   const l = Limpieza.parse(await c.req.json());
+  if (l.sin) l.original = true;
   const falta = sinOriginal(c);
   if (falta) return falta;
   const orig = enTrabajo("tomas-original.mp4");
@@ -287,7 +414,7 @@ app.post("/api/audio", async (c) => {
       await etapa(1, [...juntar, "-i", voz, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", tmp]);
     }
     renameSync(tmp, final);
-    anotarPaso(raiz, "audio", { estado: "cambiado", valores: { preset: l.original ? "original" : null, reduccion_db: l.reduccion, retoque: l.retoque }, que: descripcion(l) });
+    anotarPaso(raiz, "audio", { estado: "cambiado", valores: { preset: l.sin ? "sin" : l.original ? "original" : null, reduccion_db: l.reduccion, retoque: l.retoque }, que: descripcion(l) });
   });
   return arrancado(c, ok);
 });
@@ -337,13 +464,30 @@ const Color = z.object({
   ...(Object.fromEntries(Object.entries(RANGOS).map(([k, r]) => [k, z.number().min(r.min).max(r.max)])) as Record<keyof typeof RANGOS, z.ZodNumber>),
   curvas: z.array(Punto).min(2).max(16),
   tomas: z.array(z.object({ exposicion: z.number().min(RANGOS.exposicion.min).max(RANGOS.exposicion.max), temperatura: z.number().min(RANGOS.temperatura.min).max(RANGOS.temperatura.max) })).max(MAX_TOMAS).default([]),
+  partes: z.array(z.object({ a: z.number().nonnegative().finite(), b: z.number().nonnegative().finite(), lut: z.enum(LOOKS.map((l) => l.id) as [string, ...string[]]), intensidad: z.number().min(0).max(1) })
+    .refine((p) => p.a < p.b, "la parte termina antes de empezar")).max(MAX_PARTES).default([]),
 });
-const CUBO_TOMA = /^color-\d+\.cube$/;
-/** Dónde empieza cada toma desde la segunda, en cuadros de radio.mp4; undefined si no hay tomas igualadas que aplicar. */
-function cortesDeColor() {
+const CUBO_TOMA = /^color-\d+\.cube$/; // los de versiones anteriores de la Mesa (uno por toma): ya no se usan
+/** Qué LUT lleva cada tramo de radio.mp4, para el encode. Sin tomas igualadas ni partes, undefined: color.cube para todo.
+ *  Escribe en .mesa/ las LUT de cada combinación (toma, parte) que aparece, horneadas con los valores de ahora. */
+function segmentosColor(): Segmento[] | undefined {
   const v = Color.safeParse(valores("color")), ini = inicios(), tramos = cortesActuales()?.tramos;
-  if (!v.success || !igualadas(v.data) || !ini || ini.length < 2 || !tramos || !existsSync(enTrabajo(`color-${ini.length}.cube`))) return undefined;
-  return ini.slice(1).map((x) => Math.round(aRadio(tramos, x) * 30));
+  if (!v.success || !tramos) return undefined;
+  const s = sonando(tramos), total = duracion(s);
+  const porToma = igualadas(v.data) && ini && ini.length > 1 ? ini.map((x, i) => enRadio(s, [x, ini[i + 1] ?? INF])) : [];
+  if (!porToma.length && !v.data.partes.length) return undefined;
+  const t = tramosDeColor(total, porToma, v.data.partes.map((p) => enRadio(s, [p.a, p.b])));
+  mkdirSync(ruta(raiz, "trabajo/.mesa", { escribir: true }), { recursive: true });
+  const hechos = new Set<string>();
+  return t.map(({ desde, hasta, toma, parte }, i) => {
+    const archivo = `.mesa/color-t${toma + 1}-p${parte + 1}.cube`;
+    if (!hechos.has(archivo)) {
+      hechos.add(archivo);
+      escribirArchivo(raiz, `trabajo/${archivo}`, aCube(hornear(conParte(v.data, v.data.partes[parte]), N, toma < 0 ? undefined : toma)));
+    }
+    // El último queda abierto: si radio.mp4 tiene un cuadro más que la suma de los pedazos, no sale sin color.
+    return { archivo, desde: Math.round(desde * 30), hasta: i === t.length - 1 ? INF * 30 : Math.round(hasta * 30) };
+  });
 }
 app.put("/api/color", async (c) => {
   const v = Color.parse(await c.req.json());
@@ -351,12 +495,11 @@ app.put("/api/color", async (c) => {
   // Nada cambió y el color.cube está al día: no se pierde la aprobación. Desactualizado (cambió el corte), se vuelve a escribir.
   const estado = leerPasos(raiz).pasos.find((p) => p.id === "color")?.estado;
   if (antes.success && JSON.stringify(antes.data) === JSON.stringify(v) && estado !== "desactualizado" && fecha("trabajo/color.cube") >= fecha("trabajo/radio.mp4") && fecha("trabajo/color.cube")) return c.json({ ok: true });
+  // color.cube: el color de todo el video. Las tomas igualadas y las partes se hornean al pasar a HyperFrames.
   escribirArchivo(raiz, "trabajo/color.cube", aCube(hornear(v)));
-  // Con tomas igualadas, además un cube por toma (cada uno con su corrección); sin, se borran los que hubiera.
-  const tomas = inicios()?.length ?? 0;
   for (const f of readdirSync(ruta(raiz, "trabajo"))) if (CUBO_TOMA.test(f)) rmSync(ruta(raiz, `trabajo/${f}`, { escribir: true }));
-  if (igualadas(v) && tomas > 1) for (let i = 0; i < tomas; i++) escribirArchivo(raiz, `trabajo/color-${i + 1}.cube`, aCube(hornear(v, N, i)));
-  anotarPaso(raiz, "color", { estado: "cambiado", valores: v, que: `${LOOKS.find((l) => l.id === v.lut)!.nombre}${v.intensidad < 1 ? ` al ${Math.round(v.intensidad * 100)} %` : ""}` });
+  const partes = v.partes.length ? ` y ${v.partes.length} ${v.partes.length === 1 ? "parte" : "partes"} con otro look` : "";
+  anotarPaso(raiz, "color", { estado: "cambiado", valores: v, que: `${LOOKS.find((l) => l.id === v.lut)!.nombre}${v.intensidad < 1 ? ` al ${Math.round(v.intensidad * 100)} %` : ""}${partes}` });
   return c.json({ ok: true });
 });
 
@@ -402,6 +545,15 @@ app.post("/api/transcripcion", (c) => {
   return arrancado(c, ok);
 });
 
+// Un video sin voz (música, imágenes): una transcripción vacía, sin pasar por Parakeet (que a veces inventa un «Gracias.»).
+app.post("/api/transcripcion/sin", (c) => {
+  const espera = corriendo(c);
+  if (espera) return espera;
+  escribirArchivo(raiz, "trabajo/tomas.json", JSON.stringify({ words: [] }) + "\n");
+  anotarPaso(raiz, "transcripcion", { estado: "cambiado", siguientes: true, valores: { palabras: 0, sin: true }, que: "sin transcripción: el video no usa la voz" });
+  return c.json({ ok: true });
+});
+
 const sinBordes = (t: string) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""); // palabras.py compara sin puntuación
 app.put("/api/transcripcion/palabra", async (c) => {
   const linea = z.string().trim().min(1).max(80).regex(/^[^\n\r]*$/);
@@ -441,7 +593,7 @@ app.post("/api/pasos/:id/aprobar", (c) => {
   if (id === "tomas" && !fecha(suyo)) suyo = "trabajo/tomas.mp4";
   const anterior = antes.length ? antes.reduce((a, b) => (fecha(b) > fecha(a) ? b : a)) : suyo;
   const pasos = leerPasos(raiz).pasos, i = pasos.findIndex((p) => p.id === id);
-  if (pasos[i].estado === "desactualizado" || pasos.slice(0, i).some((p) => p.estado !== "aprobado"))
+  if (pasos[i].estado === "desactualizado" || pasos.slice(0, i).some((p) => p.estado !== "aprobado" && !p.sobra))
     return c.json({ error: "primero aprobá los pasos anteriores y rehacé este" }, 409);
   const t = valores("tomas") as { orden?: string[]; inicios?: number[] };
   if (id === "tomas" && (t.orden?.join("\n") !== orden().join("\n") || t.inicios?.length !== t.orden.length))
@@ -451,7 +603,7 @@ app.post("/api/pasos/:id/aprobar", (c) => {
   if (id === "hyperframes" && valores("hyperframes").voz_ms !== Math.round(fecha(suyo))) return c.json({ error: "la última pasada a HyperFrames no terminó: pasalo de nuevo" }, 409);
   const v = valores("audio");
   // Solo lo que eligió la Mesa (con números válidos): lo que vino por chat puede no decir qué valores usó.
-  const ultimo = id === "audio" && Limpieza.safeParse({ original: v.preset === "original", reduccion: v.reduccion_db, retoque: v.retoque ?? 1 });
+  const ultimo = id === "audio" && Limpieza.safeParse({ original: v.preset === "original" || v.preset === "sin", sin: v.preset === "sin", reduccion: v.reduccion_db, retoque: v.retoque ?? 1 });
   anotarPaso(raiz, id, { estado: "aprobado", que: "aprobado" });
   if (ultimo && ultimo.success) reemplazar(ULTIMO, JSON.stringify({ ...ultimos(), [values.marca!]: ultimo.data }, null, 2) + "\n");
   return c.json({ ok: true });
@@ -468,9 +620,18 @@ app.post("/api/hyperframes", (c) => {
   const copia = join(ruta(raiz, "trabajo/.mesa", { escribir: true }), REEL);
   const base = nueva ? `trabajo/.mesa/${REEL}` : REEL;
   const color = existsSync(enTrabajo("color.cube"));
-  // «Pasarlo de nuevo» sin cambios en el corte ni en el color no vuelve a codificar minutos de video.
-  const vozAlDia = !nueva && valores("hyperframes").color === color && fecha(`${REEL}/assets/clips/voz.mp4`) >= Math.max(fecha("trabajo/radio.mp4"), fecha("trabajo/color.cube"));
-  const etapas = [...(nueva ? ["Copiando la plantilla"] : []), ...(vozAlDia ? [] : [color ? "Aplicando el color (un solo encode)" : "Copiando la voz"]), "Armando el reel"];
+  const tramos = cortesActuales()?.tramos ?? [], s = sonando(tramos);
+  // El color, los silencios y los subtítulos se calculan con el corte y el orden de ahora: radio.mp4 tiene que ser de ellos.
+  const armada = valores("cortes").radio;
+  if (typeof armada === "string" && armada !== linea1(s)) return c.json({ error: "el corte o el orden cambió desde la versión radio: armala de nuevo (Paso 4)" }, 409);
+  // El color (por toma y por parte) y el sonido que se apaga, en el tiempo de radio.mp4.
+  const vf = color ? filtroColor(segmentosColor()) : "";
+  const callar = mudos(s), todo = callar.length === 1 && callar[0][0] <= 0 && callar[0][1] >= duracion(s) - 0.05;
+  const af = !callar.length ? "" : todo ? "volume=0" : `volume=0:enable='${callar.map(([a, b]) => `between(t,${a},${b})`).join("+")}'`;
+  const firma = `${vf}|${af}`;
+  // «Pasarlo de nuevo» sin cambios en el corte, el color ni los silencios no vuelve a codificar minutos de video.
+  const vozAlDia = !nueva && valores("hyperframes").color === color && valores("hyperframes").firma === firma && fecha(`${REEL}/assets/clips/voz.mp4`) >= Math.max(fecha("trabajo/radio.mp4"), fecha("trabajo/color.cube"));
+  const etapas = [...(nueva ? ["Copiando la plantilla"] : []), ...(vozAlDia ? [] : [color ? "Aplicando el color (un solo encode)" : af ? "Apagando el sonido elegido" : "Copiando la voz"]), "Armando el reel"];
   mkdirSync(dirname(copia), { recursive: true });
   const ok = empezar("hyperframes", etapas, S, async (etapa) => {
     let i = 0;
@@ -491,14 +652,14 @@ app.post("/api/hyperframes", (c) => {
       const [voz, tmp] = [`${base}/assets/clips/voz.mp4`, `${base}/assets/clips/.voz.mp4`].map((r) => ruta(raiz, r, { escribir: true }));
       mkdirSync(dirname(voz), { recursive: true });
       // ffmpeg corre en trabajo/: el filtro nombra color.cube sin la ruta de la carpeta (que podría traer «:» o «,»).
-      const vf = filtroColor(cortesDeColor());
       await etapa(i++, ["ffmpeg", "-v", "error", "-y", "-i", enTrabajo("radio.mp4"),
         ...(color ? ["-vf", vf, "-c:v", "libx264", "-crf", "14", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] : ["-c:v", "copy"]),
-        "-c:a", "copy", "-movflags", "+faststart", tmp], [0], ruta(raiz, "trabajo"));
+        ...(af ? ["-af", af, "-c:a", "aac", "-b:a", "256k"] : ["-c:a", "copy"]), "-movflags", "+faststart", tmp], [0], ruta(raiz, "trabajo"));
       renameSync(tmp, voz);
     }
     const dur = await duracionDe(enTrabajo("radio.mp4")); // la misma que voz.mp4: mismos cuadros, audio copiado
-    const transcripcion = palabras(JSON.parse(readFileSync(enTrabajo("radio.json"), "utf8")));
+    // Sin subtítulos donde no hay sonido: lo que se dice en un tramo silenciado no se oye.
+    const transcripcion = palabras(JSON.parse(readFileSync(enTrabajo("radio.json"), "utf8"))).filter((w) => !callar.some(([a, b]) => a <= (w.start + w.end) / 2 && (w.start + w.end) / 2 <= b));
     escribirArchivo(raiz, `${base}/assets/transcript.json`, JSON.stringify(transcripcion) + "\n");
     escribirArchivo(raiz, `${base}/build.py`, contenido(readFileSync(join(dest, "build.py"), "utf8"), dur, nueva, transcripcion.length > 0));
     // Corre código de reel/ (build.py y, en la vista previa, los scripts de su package.json): a propósito, es el proyecto
@@ -506,10 +667,11 @@ app.post("/api/hyperframes", (c) => {
     await etapa(i, ["python3", "build.py"], [0], dest);
     if (nueva) renameSync(copia, reel);
     // Las notas de Cortes que caen en lo que queda, llevadas al tiempo del reel (el de voz.mp4), para el agente.
-    const tramos = cortesActuales()?.tramos ?? [];
     const notas = ((valores("cortes").notas ?? []) as z.infer<typeof Nota>[]).filter((n) => tramos.some(([a, b]) => a <= n.t && n.t <= b));
-    const notas_reel = notas.map((n) => ({ t: Math.round(aRadio(tramos, n.t) * 100) / 100, texto: n.texto }));
-    anotarPaso(raiz, "hyperframes", { estado: "cambiado", valores: { voz_s: Math.round(dur * 100) / 100, voz_ms: Math.round(fecha(`${REEL}/assets/clips/voz.mp4`)), color, notas_reel }, que: `pasó a HyperFrames (${minutos(dur)}${color ? ", con color" : ", sin color"})` });
+    const notas_reel = notas.map((n) => ({ t: Math.round(aRadio(s, n.t) * 100) / 100, texto: n.texto }));
+    anotarPaso(raiz, "hyperframes", { estado: "cambiado", valores: { voz_s: Math.round(dur * 100) / 100, voz_ms: Math.round(fecha(`${REEL}/assets/clips/voz.mp4`)), color, firma, notas_reel,
+      // Para el resumen y para el agente: cómo salió el sonido y cuántas palabras van de subtítulos.
+      mudo: todo, silencios: todo ? 0 : callar.length, palabras: transcripcion.length, partes: color ? (valores("color").partes as unknown[] | undefined)?.length ?? 0 : 0 }, que: `pasó a HyperFrames (${minutos(dur)}${color ? ", con color" : ", sin color"})` });
   });
   return arrancado(c, ok);
 });
@@ -547,9 +709,9 @@ app.post("/api/cancelar", (c) => c.json({ ok: cancelar() }));
 app.post("/api/cortes/aprobar", (c) => {
   const cortes = cortesActuales();
   const hecha = leerPasos(raiz).pasos.find((p) => p.id === "cortes")?.valores?.radio;
-  if (!cortes || hecha !== linea1(cortes.tramos) || !existsSync(enTrabajo("radio.mp4")))
+  if (!cortes || hecha !== linea1(sonando(cortes.tramos)) || !existsSync(enTrabajo("radio.mp4")))
     return c.json({ error: "primero armá la versión radio con los cortes de ahora" }, 409);
-  anotarPaso(raiz, "cortes", { estado: "aprobado", que: `aprobó la versión radio (${queda(cortes.tramos)})` });
+  anotarPaso(raiz, "cortes", { estado: "aprobado", que: `aprobó la versión radio (${minutos(duracion(sonando(cortes.tramos)))})` });
   return c.json({ ok: true });
 });
 
@@ -572,7 +734,7 @@ function vigilar() {
 // Cambiar de proyecto. Con un proceso largo corriendo no: escribe en la carpeta del proyecto de ahora.
 const Item = (e: ReturnType<typeof elegibles>[number]) => {
   const { pasos } = leerPasos(e.carpeta);
-  return { carpeta: e.carpeta, nombre: basename(e.carpeta), marca: marcas[e.marca].nombre, reciente: e.reciente, actual: e.carpeta === raiz, pasos: pasos.map((p) => ({ nombre: p.nombre, estado: p.estado })) };
+  return { carpeta: e.carpeta, nombre: basename(e.carpeta), marca: marcas[e.marca].nombre, reciente: e.reciente, actual: e.carpeta === raiz, pasos: pasos.map((p) => ({ nombre: p.nombre, estado: p.estado, sobra: p.sobra })) };
 };
 app.get("/api/proyectos", (c) => c.json({ proyectos: elegibles().map(Item), conVideos: Object.values(marcas).some((m) => m.videos) }));
 const elegible = (carpeta: string) => elegibles().find((e) => e.carpeta === carpeta);

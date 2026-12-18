@@ -24,6 +24,12 @@ export function contenido(py: string, dur: number, nueva: boolean, conVoz = true
   const m = py.match(VOZ_TOMA);
   if (!m) throw new Error("build.py no tiene la toma de assets/clips/voz.mp4: ponela en TOMAS o borrá reel/ para empezar de la plantilla");
   py = py.replace(VOZ_TOMA, `('${m[1]}', 'assets/clips/voz.mp4', ${m[2]}, ${d})`);
+  // El pase del cierre va al final de la voz: si estaba en el final de antes, se corre al de ahora (si no, build.py se cae).
+  py = py.replace(/^PASES = \[([^\]]*)\]/m, (linea, lista: string) => {
+    const p = lista.split(",").map((x) => x.trim()).filter(Boolean);
+    if (p.length && Math.abs(Number(p.at(-1)) - Number(m[3])) < 0.01) p[p.length - 1] = d;
+    return `PASES = [${p.join(", ")}]`;
+  });
   // Con o sin palabras según la última transcripción; si por chat se eligió otra toma de voz, queda.
   if (!conVoz) return py.replace(/^VOZ = .*$/m, SIN_VOZ);
   // Solo se deshace el None que puso la Mesa: uno puesto por chat (reel sin subtítulos a propósito) queda.
@@ -32,15 +38,14 @@ export function contenido(py: string, dur: number, nueva: boolean, conVoz = true
 
 const AL_ARCHIVO = "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le";
 const AL_VIDEO = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
-/** El filtro de color del encode. Sin `cortes`, color.cube para todo. Con las tomas igualadas, color-1.cube… color-N.cube,
- *  cada uno prendido solo en los cuadros de su toma: `cortes` son los cuadros de radio.mp4 donde empieza cada toma desde
- *  la segunda (N − 1 números). Un solo encode, sin partir el video. */
-export function filtroColor(cortes?: number[]): string {
-  if (!cortes) return `${AL_ARCHIVO},lut3d=file=color.cube:interp=trilinear,${AL_VIDEO}`;
-  const luts = [0, ...cortes].map((desde, i) => {
-    const hasta = cortes[i];
-    const cuando = [i ? `gte(n,${desde})` : "", hasta !== undefined ? `lt(n,${hasta})` : ""].filter(Boolean).join("*") || "1";
-    return `lut3d=file=color-${i + 1}.cube:interp=trilinear:enable='${cuando}'`;
-  });
+/** Un tramo de radio.mp4 (en cuadros, `hasta` sin incluir) y la LUT que lleva. */
+export type Segmento = { archivo: string; desde: number; hasta: number };
+/** El filtro de color del encode. Sin `segmentos`, color.cube para todo. Con tomas igualadas o partes con otro look, cada
+ *  LUT prendida solo en sus cuadros (una vez por archivo, con todos sus tramos). Un solo encode, sin partir el video. */
+export function filtroColor(segmentos?: Segmento[]): string {
+  if (!segmentos?.length) return `${AL_ARCHIVO},lut3d=file=color.cube:interp=trilinear,${AL_VIDEO}`;
+  const por = new Map<string, string[]>();
+  for (const s of segmentos) por.set(s.archivo, [...(por.get(s.archivo) ?? []), `between(n,${s.desde},${s.hasta - 1})`]);
+  const luts = [...por].map(([f, cuando]) => `lut3d=file=${f}:interp=trilinear:enable='${cuando.join("+")}'`);
   return [AL_ARCHIVO, ...luts, AL_VIDEO].join(",");
 }
