@@ -51,14 +51,19 @@ def verificar(orig, keep, corte, margen=0.6):
     ok = [x for x in orig if any(a <= (x['start'] + x['end']) / 2 <= b for a, b in keep)]
     esp, oid = [norma(x['text']) for x in ok], [norma(x['text']) for x in corte]
     bordes = [t for a, b in keep for t in (a, b)]
+    # Palabras que un borde parte al medio: no se esperan (su centro quedó afuera), pero la transcripción estira el final
+    # sobre el silencio y muchas veces se oyen enteras en el corte.
+    partidas = {norma(x['text']) for x in orig if any(x['start'] < t < x['end'] for t in bordes)}
     errores, variaciones = [], []
     for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, esp, oid, autojunk=False).get_opcodes():
-        if op == 'equal': continue
+        if op == 'equal' or ''.join(esp[i1:i2]) == ''.join(oid[j1:j2]): continue  # juntó o separó palabras: «bienvenidos» → «bien venidos»
+        if op == 'insert' and set(oid[j1:j2]) <= partidas:
+            variaciones.append(f"palabra partida por un corte que se oye en el corte: «{' '.join(oid[j1:j2])}» (escuchar ese borde)"); continue
         if not ok:  # la toma no tenía palabras y el corte sí (la transcripción inventó algo sobre música)
             variaciones.append(f"«—» → «{' '.join(oid[j1:j2])}»"); continue
         x = ok[min(i1, len(ok) - 1)]
         cerca = any(x['start'] - margen <= t <= x['end'] + margen for t in bordes) or (i1 == i2 and i1 in (0, len(ok)))
-        (errores if cerca else variaciones).append(f"{x['start']:.2f} s: «{' '.join(esp[i1:i2]) or '—'}» → «{' '.join(oid[j1:j2]) or '—'}»")
+        (errores if cerca else variaciones).append(("" if cerca else "variación de la transcripción, lejos de los cortes: ") + f"{x['start']:.2f} s: «{' '.join(esp[i1:i2]) or '—'}» → «{' '.join(oid[j1:j2]) or '—'}»")
     return errores, variaciones, len(esp), len(oid)
 
 def test():
@@ -72,6 +77,11 @@ def test():
     w2 = [{'text': t, 'start': i, 'end': i + .8} for i, t in enumerate('uno dos tres cuatro cinco seis'.split())]
     er, va, *_ = verificar(w2, [(0, 9)], [{'text': t} for t in 'uno dos tres cuarto cinco seis'.split()])
     assert not er and len(va) == 1, (er, va)  # en medio de una frase: variación, no error
+    er, va, *_ = verificar(w2, [(0, 9)], [{'text': t} for t in 'unodos tres cuatro cinco seis'.split()])
+    assert not er and not va, (er, va)  # juntó dos palabras: ni error ni variación
+    w3 = [{'text': 'hacen', 'start': 0, 'end': .4}, {'text': 'esto?', 'start': .4, 'end': 1.1}, {'text': 'Lo', 'start': 4, 'end': 4.2}, {'text': 'hacen', 'start': 4.2, 'end': 4.6}]
+    er, va, *_ = verificar(w3, [(0, .55), (3.9, 9)], [{'text': t} for t in ['hacen', 'esto', 'lo', 'hacen']])
+    assert not er and len(va) == 1, (er, va)  # «esto?» partida por el corte de 0,55 s, se oye entera: aviso, no ❌
     er, va, e, o = verificar([], [(0, 9)], [{'text': 'gracias'}])
     assert (er, len(va), e, o) == ([], 1, 0, 1), (er, va)  # toma sin palabras: no se cae
     print('ok')
@@ -87,7 +97,7 @@ if __name__ == '__main__':
     elif a[:1] == ['verificar'] and len(a) == 4:
         er, va, e, o = verificar(cargar(a[1])[1], rangos(a[2]), cargar(a[3])[1])
         print(f'esperadas {e} · en el corte {o}')
-        for v in va: print('  variación de la transcripción (lejos de los cortes, escuchar si hay dudas):', v)
+        for v in va: print('  aviso (escuchar si hay dudas):', v)
         for x in er: print('  ❌ junto a un corte, escuchar y corregir el tramo:', x)
         if er: sys.exit(1)
         print('ok: los cortes no se comieron ninguna palabra')

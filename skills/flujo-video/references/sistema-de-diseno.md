@@ -9,7 +9,7 @@ Lo que una marca tiene que tener definido para que cualquier video salga igual d
 | Zonas seguras | Dónde no va nada importante | Nada en los 220 px de arriba, desde los 1.560 px ni en la columna derecha |
 | Letras | Familia y peso para títulos, subtítulos y datos | Títulos en X Black 88 px; subtítulos en X Bold 56 px |
 | Colores | Fondo, texto, acento y cuándo se usa cada uno | Acento solo en la palabra fuerte |
-| Títulos | Largo máximo, posición, cuántos a la vez, cómo entran | Hasta 22 caracteres, uno a la vez, entra en 0,4 s |
+| Títulos | Largo máximo, posición, cuántos a la vez, cómo entran, cuánto duran | Una línea, hasta 22 caracteres, uno a la vez, entra en 0,4 s, 2 a 4 s en pantalla; en selfie nunca sobre la cara |
 | Subtítulos | De a cuántas palabras, mayúsculas o no, posición, resaltado | De a 3, como se escriben, a 1.236 px |
 | Cierre | Qué se ve los últimos segundos | Logo + web, 2 s, fondo de marca |
 | Portada | Estilo, texto máximo, si se elige entre opciones | 2–3 opciones, hasta 4 palabras |
@@ -18,7 +18,7 @@ Lo que una marca tiene que tener definido para que cualquier video salga igual d
 | Punto | Qué decide |
 |---|---|
 | Movimiento | Duraciones, curvas, qué está prohibido (rebotes, sacudidas, zooms de golpe) |
-| Pases | Cómo se pasa de una toma a otra y cuántos por video |
+| Pases | Cómo se pasa de una toma a otra, cuántos por video y cómo se disimulan los empalmes dentro de una misma toma (acercamiento suave de 1,06 a 1,08 o un pase: sin eso el reel se ve plano) |
 | Elementos de marca | Logo, mascota, formas: cuándo aparecen y cuándo no |
 | Sonido | Tipo de música, volumen bajo la voz y en el cierre, qué efectos y a qué volumen |
 | Voz | Limpieza (suave o fuerte), sonoridad final |

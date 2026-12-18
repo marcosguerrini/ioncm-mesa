@@ -4,6 +4,7 @@
 #
 # Uso: mezclar_musica.sh <video.mp4> <musica.mp3> <salida.mp4> [inicio_musica_s=0] [ganancia_db=-12]
 #   ganancia_db: más negativo = música más baja (-10 presente, -12 equilibrado, -16 discreta).
+export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
 set -euo pipefail
 V="${1:?video}"; M="${2:?musica}"; O="${3:?salida}"; SS="${4:-0}"; G="${5:--12}"
 
@@ -16,7 +17,7 @@ if [[ -n "$HAS_A" ]]; then
 [0:a]aresample=48000,asplit[o][sc];[m][sc]sidechaincompress=threshold=0.03:ratio=5:attack=20:release=350[md];\
 [o][md]amix=inputs=2:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]"
 else
-  FC="[1:a]atrim=start=$SS:duration=$DUR,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:d=0.3,afade=t=out:st=$FADE_ST:d=2.5,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]"
+  FC="[1:a]atrim=start=$SS:duration=$DUR,asetpts=PTS-STARTPTS,aresample=48000,volume=${G}dB,afade=t=in:d=0.3,afade=t=out:st=$FADE_ST:d=2.5,apad=whole_dur=$DUR,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]"
 fi
 
 ffmpeg -v error -y -i "$V" -i "$M" -filter_complex "$FC" -map 0:v -map "[a]" \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Transcribe palabra por palabra con Parakeet (local) y aplica la lista de nombres de la marca.
 # Uso: transcribir.sh <video|audio> <salida.json> [correcciones.json]
+export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
 set -euo pipefail
 [ $# -ge 2 ] || { sed -n '2,3p' "$0"; exit 1; }
 ent=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); sal=$2; corr=${3:-}

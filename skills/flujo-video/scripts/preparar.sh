@@ -2,6 +2,7 @@
 # Deja las tomas listas para cortar: SDR (el iPhone graba en HDR), voz limpia (limpiar-voz), 30 fps,
 # todas unidas en un solo archivo. Imprime dónde empieza cada toma dentro del resultado.
 # Uso: preparar.sh <salida.mp4> <toma1> [toma2 ...]     SIN_LIMPIAR=1 conserva el audio original (tomas sin voz)
+export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
 set -euo pipefail
 [ $# -ge 2 ] || { sed -n '2,4p' "$0"; exit 1; }
 sal=$1; shift
@@ -16,10 +17,12 @@ for toma in "$@"; do
     v="$tmp/sdr$i.mov"; avconvert -s "$toma" -o "$v" -p PresetHighestQuality --replace >/dev/null 2>&1  # tone-mapping de Apple
   fi
   a=$v
-  if [ -z "${SIN_LIMPIAR:-}" ] && ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$toma" | grep -q .; then
+  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v")
+  if ! ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$v" | grep -q .; then
+    a="$tmp/mudo$i.wav"; ffmpeg -v error -y -f lavfi -i anullsrc=r=48000:cl=stereo -t "$d" "$a"  # toma sin pista de audio: silencio
+  elif [ -z "${SIN_LIMPIAR:-}" ]; then
     a="$tmp/voz$i.wav"; "$aqui/limpiar-voz" "$v" "$a" >/dev/null
   fi
-  d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v")
   ent+=(-i "$v" -i "$a")
   fil+="[$((2*i)):v]fps=30,setsar=1,format=yuv420p[v$i];[$((2*i+1)):a]aresample=48000,apad,atrim=0:$d[a$i];"
   printf '%-40s empieza en %7.3f s\n' "$(basename "$toma")" "$t"
