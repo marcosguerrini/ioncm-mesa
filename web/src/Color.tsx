@@ -181,7 +181,7 @@ const muestra = (v: Valores) => MUESTRA.map((c) => hex(colorear(v)(c)));
 type Propio = { nombre: string; valores: Valores };
 
 // ——— Miniaturas: cada look sobre una franja del cuadro que se ve, con la misma cuenta que el visor (en la CPU, es chica) ———
-const [MW, MH] = [96, 32];
+const [MW, MH] = [384, 128]; // ~1,25× el ancho de la tarjeta en pantallas retina: 12 looks se calculan en ~0,2 s
 const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const srgb = (l: number) => (l <= 0.0031308 ? l * 12.92 : 1.055 * Math.max(l, 0) ** (1 / 2.4) - 0.055);
 const a709 = (l: number) => (l < 0.018 ? l * 4.5 : 1.099 * l ** 0.45 - 0.099);
@@ -194,6 +194,7 @@ function usarFranja(video: RefObject<HTMLVideoElement | null>, src?: string) {
     const v = video.current;
     if (!v) return;
     const c = new OffscreenCanvas(MW, MH), g = c.getContext("2d", { willReadFrequently: true })!;
+    g.imageSmoothingQuality = "high";
     const tomar = () => {
       if (!v.videoWidth) return;
       const h = (v.videoWidth * MH) / MW;
