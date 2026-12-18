@@ -109,11 +109,11 @@ export function rangoPalabra(w: Palabra[], i: number): Tramo {
   return [r3(Math.max(0, a)), r3(b)];
 }
 
-/** Cada hueco se queda con el motivo que más lo cubría; `nuevo` es el motivo de un hueco que se acaba de abrir. */
-export function motivosPara(t: Tramo[], dur: number, viejos: Motivo[], nuevo?: Motivo): Motivo[] {
+/** Cada hueco se queda con el motivo que más lo cubría; `nuevos`, los de huecos que se acaban de abrir. */
+export function motivosPara(t: Tramo[], dur: number, viejos: Motivo[], nuevos: Motivo[] = []): Motivo[] {
   return huecos(t, dur).flatMap(([a, b]) => {
     const cubre = (m: Motivo) => Math.min(b, m.b) - Math.max(a, m.a);
-    const m = [...viejos, ...(nuevo ? [nuevo] : [])].filter((m) => cubre(m) > 0).sort((x, y) => cubre(y) - cubre(x))[0];
+    const m = [...viejos, ...nuevos].filter((m) => cubre(m) > 0).sort((x, y) => cubre(y) - cubre(x))[0];
     return m ? [{ a, b, texto: m.texto }] : [];
   });
 }
@@ -125,4 +125,32 @@ export function moverBorde(t: Tramo[], i: number, lado: 0 | 1, x: number, dur: n
   const n = t.map((y) => [...y] as Tramo);
   n[i][lado] = r3(Math.min(max, Math.max(min, aCuadro(x))));
   return juntar(n);
+}
+
+/** Los silencios de al menos `min` segundos: tramos donde la onda no pasa el umbral de voz. */
+export function silencios(picos: number[], umbral: number, min = 0.15): Tramo[] {
+  const out: Tramo[] = [];
+  let desde = -1;
+  for (let i = 0; i <= picos.length; i++) {
+    const quieto = i < picos.length && picos[i] <= umbral;
+    if (quieto && desde < 0) desde = i;
+    if (!quieto && desde >= 0) { if (i - desde >= min * POR_SEGUNDO) out.push([r3(desde / POR_SEGUNDO), r3(i / POR_SEGUNDO)]); desde = -1; }
+  }
+  return out;
+}
+
+/** El imán: el punto más cercano a x si está a menos de `tol` segundos; si no, x. */
+export function iman(x: number, puntos: number[], tol: number) {
+  let mejor = x, d = tol;
+  for (const p of puntos) if (Math.abs(p - x) < d) { d = Math.abs(p - x); mejor = p; }
+  return mejor;
+}
+
+/** Deja cada pausa de adentro de un tramo en `max` segundos como mucho: saca su medio. Las pausas del borde de un tramo
+ *  (pegadas a un corte) no se tocan: ya las decide ese corte. Devuelve los tramos y lo que sacó, para el motivo. */
+export function acortarPausas(t: Tramo[], quietos: Tramo[], max: number): { tramos: Tramo[]; sacado: Tramo[] } {
+  const sacado = quietos
+    .filter(([a, b]) => b - a > max + CUADRO && t.some(([x, y]) => x < a && b < y))
+    .map(([a, b]): Tramo => [r3(a + max / 2), r3(b - max / 2)]);
+  return { tramos: sacado.reduce((n, [a, b]) => quitar(n, a, b), t), sacado };
 }

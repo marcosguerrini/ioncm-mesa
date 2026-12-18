@@ -171,8 +171,52 @@ const AJUSTES = [
 const MUESTRA: [number, number, number][] = [[0.85, 0.62, 0.5], [0.45, 0.62, 0.85], [0.4, 0.6, 0.3], [0.15, 0.13, 0.12], [0.92, 0.9, 0.86]];
 const hex = (c: number[]) => `rgb(${c.map((x) => Math.round(x * 255)).join(",")})`;
 const muestra = (v: Valores) => MUESTRA.map((c) => hex(colorear(v)(c)));
-const MUESTRAS = Object.fromEntries(LOOKS.map((l) => [l.id, muestra({ ...NEUTRO, lut: l.id })]));
 type Propio = { nombre: string; valores: Valores };
+
+// ——— Miniaturas: cada look sobre una franja del cuadro que se ve, con la misma cuenta que el visor (en la CPU, es chica) ———
+const [MW, MH] = [96, 32];
+const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const srgb = (l: number) => (l <= 0.0031308 ? l * 12.92 : 1.055 * Math.max(l, 0) ** (1 / 2.4) - 0.055);
+const a709 = (l: number) => (l < 0.018 ? l * 4.5 : 1.099 * l ** 0.45 - 0.099);
+const de709 = (x: number) => (x < 0.081 ? x / 4.5 : ((Math.max(x, 0) + 0.099) / 1.099) ** (1 / 0.45));
+
+/** Una franja del cuadro (a la altura de la cara) en los valores del archivo; se renueva al cargar, saltar y pausar. */
+function usarFranja(video: RefObject<HTMLVideoElement | null>, src?: string) {
+  const [franja, setFranja] = useState<Float32Array>();
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    const c = new OffscreenCanvas(MW, MH), g = c.getContext("2d", { willReadFrequently: true })!;
+    const tomar = () => {
+      if (!v.videoWidth) return;
+      const h = (v.videoWidth * MH) / MW;
+      g.drawImage(v, 0, v.videoHeight * 0.22, v.videoWidth, h, 0, 0, MW, MH);
+      const d = g.getImageData(0, 0, MW, MH).data, f = new Float32Array(MW * MH * 3);
+      for (let i = 0; i < MW * MH; i++) for (let k = 0; k < 3; k++) f[i * 3 + k] = a709(lin(d[i * 4 + k] / 255));
+      setFranja(f);
+    };
+    tomar();
+    for (const e of ["loadeddata", "seeked", "pause"]) v.addEventListener(e, tomar);
+    return () => { for (const e of ["loadeddata", "seeked", "pause"]) v.removeEventListener(e, tomar); };
+  }, [video, src]);
+  return franja;
+}
+
+function Miniatura({ franja, v }: { franja?: Float32Array; v: Valores }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    if (!franja) return;
+    const f = colorear(v), img = new ImageData(MW, MH);
+    for (let i = 0; i < MW * MH; i++) {
+      const c = f([franja[i * 3], franja[i * 3 + 1], franja[i * 3 + 2]]);
+      for (let k = 0; k < 3; k++) img.data[i * 4 + k] = Math.round(srgb(de709(c[k])) * 255);
+      img.data[i * 4 + 3] = 255;
+    }
+    ref.current!.getContext("2d")!.putImageData(img, 0, 0);
+  }, [franja, v]);
+  if (!franja) return <span className="flex aspect-[3/1] w-full">{muestra(v).map((c, i) => <span key={i} className="flex-1" style={{ background: c }} />)}</span>;
+  return <canvas ref={ref} width={MW} height={MH} aria-hidden className="block aspect-[3/1] w-full bg-base" />;
+}
 const igual = (a: Valores, b: Valores) => JSON.stringify(a) === JSON.stringify(b);
 
 export function Color(props: Props) {
@@ -243,6 +287,7 @@ export function Color(props: Props) {
   const borrarLook = (n: string) => api<Propio[]>(`/api/looks/${encodeURIComponent(n)}`, { method: "DELETE" }).then(setPropios, (e) => setErrorLook(e.message));
 
   const fuente = ms.has("radio.mp4") ? "radio.mp4" : "tomas.mp4";
+  const franja = usarFranja(video, url(ms, fuente));
   const cubo = ms.get("color.cube");
   const alDia = !!cubo && cubo >= (ms.get("radio.mp4") ?? 0);
   const poner = (x: Partial<Valores>) => cambiar({ ...v, ...x });
@@ -292,9 +337,9 @@ export function Color(props: Props) {
             const activo = v.lut === l.id;
             return (
               <button key={l.id} role="radio" aria-checked={activo} title={l.explica} onClick={() => poner({ lut: l.id })}
-                className={`flex flex-col gap-1.5 rounded-[3px] p-2 text-left transition-colors ${activo ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
-                <span className="flex h-3.5 overflow-hidden rounded-[2px]">{MUESTRAS[l.id].map((c, i) => <span key={i} className="flex-1" style={{ background: c }} />)}</span>
-                <span className="text-[13px] leading-tight">{l.nombre}</span>
+                className={`relative overflow-hidden rounded-[3px] text-left transition-[filter] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
+                <Miniatura franja={franja} v={{ ...diferido, lut: l.id }} />
+                <span className={`absolute inset-x-0 bottom-0 px-2 py-0.5 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
               </button>
             );
           })}
@@ -304,13 +349,13 @@ export function Color(props: Props) {
             {propios.map((l) => {
               const activo = igual(sanear(l.valores), v);
               return (
-                <div key={l.nombre} className={`group relative rounded-[3px] transition-colors ${activo ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
-                  <button role="radio" aria-checked={activo} onClick={() => cambiar(sanear(l.valores))} className="flex w-full flex-col gap-1.5 p-2 text-left">
-                    <span className="flex h-3.5 overflow-hidden rounded-[2px]">{muestra(sanear(l.valores)).map((c, i) => <span key={i} className="flex-1" style={{ background: c }} />)}</span>
-                    <span className="truncate pr-4 text-[13px] leading-tight">{l.nombre}</span>
+                <div key={l.nombre} className={`group relative overflow-hidden rounded-[3px] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
+                  <button role="radio" aria-checked={activo} onClick={() => cambiar(sanear(l.valores))} className="block w-full text-left">
+                    <Miniatura franja={franja} v={sanear(l.valores)} />
+                    <span className={`absolute inset-x-0 bottom-0 truncate px-2 py-0.5 pr-6 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
                   </button>
                   <button onClick={() => borrarLook(l.nombre)} title="Borrar este look" aria-label={`Borrar el look ${l.nombre}`}
-                    className="absolute right-1 bottom-1.5 p-0.5 text-gris opacity-0 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><X size={13} /></button>
+                    className="absolute right-1 bottom-0.5 z-10 p-0.5 text-papel opacity-0 group-hover:opacity-100 focus-visible:opacity-100"><X size={13} /></button>
                 </div>
               );
             })}

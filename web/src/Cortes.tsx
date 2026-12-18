@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, Redo2, Scissors, Undo2, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ChevronLeft, ChevronRight, Magnet, Maximize2, Pause, Play, Redo2, Scissors, StickyNote, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
 import { siguiente } from "./Pasos";
 import { Proceso, Resultado } from "./Proceso";
 import { alternar as alternarVideo, JKL, transporte } from "./transporte";
-import { aRadio, deRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, hastaSilencio, hayVoz, moverBorde, pasarVoz, palabraQueda, POR_SEGUNDO, umbralVoz, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
+import { acortarPausas, iman as imanar, silencios, aRadio, deRadio, CUADRO, duracion, huecos, linea1, minutos, motivosPara, hastaSilencio, hayVoz, moverBorde, pasarVoz, palabraQueda, POR_SEGUNDO, umbralVoz, quitar, rangoPalabra, sumar, type Motivo, type Palabra, type Tramo } from "./tramos";
 
 type Paso = Proyecto["pasos"][number];
 type Datos = { palabras: Palabra[]; cortes: { tramos: Tramo[]; motivos: Motivo[] } | null; dur: number };
@@ -14,9 +14,12 @@ type Borde = { i: number; lado: 0 | 1 };
 type Estado = { tramos: Tramo[]; motivos: Motivo[] };
 /** Lo que va a cortes.txt, para saber si lo que llega del archivo es distinto de lo que hay en pantalla. */
 const firma = (c: { tramos: Tramo[]; motivos: Motivo[] }) => [linea1(c.tramos), ...c.motivos.map((m) => `${linea1([[m.a, m.b]])} ${m.texto}`)].join("\n");
+type Nota = { t: number; texto: string };
+type Zoom = "mas" | "menos" | "todo";
 type Modo = "corte" | "todo" | "radio"; // qué se escucha: las tomas salteando lo que sale, las tomas enteras o radio.mp4
 
 const seg = (t: number) => t.toFixed(2).replace(".", ",");
+const SIN_ACORTAR = 1.6; // la barra de pausas al máximo: no acorta nada
 
 
 export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
@@ -64,11 +67,11 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
   const adelante = useRef<Estado[]>([]);
 
   /** Cambia los tramos en pantalla al instante y los guarda en cortes.txt un momento después. */
-  const cambiar = useCallback((nuevos: Tramo[], nuevo?: Motivo) => {
+  const cambiar = useCallback((nuevos: Tramo[], nuevo?: Motivo | Motivo[]) => {
     if (!nuevos.length) return setFalla("Tiene que quedar al menos una palabra.");
     atras.current = [...atras.current.slice(-99), enPantalla.current];
     adelante.current = [];
-    poner(nuevos, motivosPara(nuevos, total, motivos, nuevo));
+    poner(nuevos, motivosPara(nuevos, total, motivos, nuevo ? [nuevo].flat() : []));
   }, [total, motivos]); // poner solo usa refs, setters y leer, que no cambian
   const volver = (de: typeof atras, a: typeof atras) => {
     const e = de.current.at(-1);
@@ -76,10 +79,47 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
     de.current = de.current.slice(0, -1);
     a.current = [...a.current, enPantalla.current];
     poner(e.tramos, e.motivos);
+    setPausa(SIN_ACORTAR); setAhorro([]);
   };
   const deshacer = () => volver(atras, adelante);
   const rehacer = () => volver(adelante, atras);
   const recuperar = (a: number, b: number) => cambiar(sumar(tramos, a, b));
+
+  // Acortar pausas: la barra prueba en vivo desde los cortes de cuando se la tocó; todo el ajuste es un solo deshacer.
+  const quietos = useMemo(() => (picos.length ? silencios(picos, umbralVoz(picos)) : []), [picos]);
+  const [pausa, setPausa] = useState(SIN_ACORTAR);
+  const [ahorro, setAhorro] = useState<Tramo[]>([]); // lo que sacó la barra la última vez
+  const basePausa = useRef<Estado>(undefined);
+  const empezarPausa = () => {
+    if (basePausa.current) return;
+    basePausa.current = enPantalla.current;
+    atras.current = [...atras.current.slice(-99), enPantalla.current];
+    adelante.current = [];
+  };
+  const acortar = (max: number) => {
+    setPausa(max);
+    const base = basePausa.current;
+    if (!base) return;
+    const { tramos: n, sacado } = max >= SIN_ACORTAR ? { tramos: base.tramos, sacado: [] } : acortarPausas(base.tramos, quietos, max);
+    setAhorro(sacado);
+    poner(n, motivosPara(n, total, base.motivos, sacado.map(([a, b]) => ({ a, b, texto: "pausa acortada" }))));
+  };
+
+  // El imán: los bordes y los tramos marcados se pegan a silencios y a bordes de palabras. N lo apaga; Alt, mientras se arrastra.
+  const [conIman, setConIman] = useState(() => localStorage.getItem("mesa-iman") !== "no");
+  useEffect(() => localStorage.setItem("mesa-iman", conIman ? "si" : "no"), [conIman]);
+  const puntos = useMemo(() => [...quietos.flat(), ...(palabras ?? []).flatMap((w) => [w.start, w.end])].sort((a, b) => a - b), [quietos, palabras]);
+
+  // Notas para el agente: M en cualquier momento; quedan en pasos.json y el agente las lee antes de proponer.
+  const guardadas = ((paso.valores ?? {}) as { notas?: Nota[] }).notas;
+  const [notas, setNotas] = useState<Nota[]>(guardadas ?? []);
+  useEffect(() => setNotas(guardadas ?? []), [JSON.stringify(guardadas)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [nueva, setNueva] = useState<number>(); // escribiendo una nota en ese tiempo
+  const guardarNotas = (n: Nota[]) => {
+    setNotas(n);
+    api("/api/cortes/notas", json("PUT", { notas: n })).catch((e) => setFalla(`No pude guardar la nota: ${e.message}`));
+  };
+  const zoom = useRef<(z: Zoom) => void>(undefined);
 
   function poner(nuevos: Tramo[], m: Motivo[]) {
     if (nuevos.length !== enPantalla.current.tramos.length) setSel(undefined); // los índices de los bordes cambiaron
@@ -160,11 +200,16 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
     const el = e.target as HTMLElement;
     if (el.closest("input, textarea, select, [role=separator]")) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? rehacer() : deshacer(); }
+    // Zoom de la onda: ⌘+ y ⌘− (no los del navegador), ⇧Z vuelve a ver todo.
+    if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+" || e.key === "-")) { e.preventDefault(); return zoom.current?.(e.key === "-" ? "menos" : "mas"); }
+    if (e.shiftKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase() === "z") { e.preventDefault(); return zoom.current?.("todo"); }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const d = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1);
     if (e.key === " ") alternar(); // también con una palabra enfocada: no la saca
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") sel ? empujar(d) : pasoCuadro(d);
     else if (e.key === "Escape" && sel) setSel(undefined);
+    else if (e.key.toLowerCase() === "m" && !e.shiftKey) { pausar(); setNueva(enTomas()); }
+    else if (e.key.toLowerCase() === "n" && !e.shiftKey) setConIman((x) => !x);
     else if (JKL.has(e.key.toLowerCase()) && !e.shiftKey && video.current) { hasta.current = undefined; transporte(video.current, e.key.toLowerCase()); }
     else if (e.key === "/" && salen.length) {
       // El corte más cercano al cabezal
@@ -212,6 +257,15 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
               <button onClick={deshacer} disabled={!atras.current.length} title="Deshacer (⌘Z)" aria-label="Deshacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Undo2 size={16} /></button>
               <button onClick={rehacer} disabled={!adelante.current.length} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className="rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30"><Redo2 size={16} /></button>
             </div>
+            <label className="flex items-center gap-3 border-t border-raya py-2 text-[13px] text-gris">
+              <span className="shrink-0">Pausas, como mucho</span>
+              <input type="range" min={0.2} max={SIN_ACORTAR} step={0.05} value={pausa} aria-label="Largo máximo de las pausas"
+                onPointerDown={empezarPausa} onKeyDown={empezarPausa} onBlur={() => (basePausa.current = undefined)} onPointerUp={() => (basePausa.current = undefined)}
+                onChange={(e) => acortar(Number(e.target.value))} className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--color-papel)]" />
+              <span className="cifras w-[9.5em] shrink-0 text-right text-papel">
+                {pausa < SIN_ACORTAR ? `${seg(pausa)} s · ${ahorro.length ? `−${seg(duracion(ahorro))} s` : "ninguna"}` : "sin acortar"}
+              </span>
+            </label>
             <ol className="min-h-0 overflow-y-auto pr-1">
               {salen.map(([a, b]) => {
                 const m = motivo(a, b);
@@ -229,6 +283,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
                 );
               })}
             </ol>
+            <Notas notas={notas} nueva={nueva} ir={(x) => { pausar(); ir(x); }} guardar={guardarNotas} cerrar={() => setNueva(undefined)} />
           </div>
         </section>
 
@@ -273,6 +328,7 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
       <Linea
         picos={picos} total={total} tramos={tramos} motivo={motivo} t={modo === "radio" ? undefined : t}
         sel={sel} elegir={elegirBorde} ir={(x) => { setSel(undefined); ir(x); }} advertencias={advertencias} cambiar={cambiar} cortar={cortar} recuperar={recuperar} escuchar={escucharCorte} mirar={modo === "radio" ? () => {} : ir /* radio.mp4 no tiene lo que se está sumando */}
+        notas={notas} puntos={conIman ? puntos : []} conIman={conIman} setConIman={setConIman} zoom={zoom}
       />
       <Separador alto={alto} setAlto={setAlto} />
       <Texto alto={alto} palabras={palabras} tramos={tramos} salen={salen} motivo={motivo} t={modo === "radio" ? -1 : t} tocar={tocarPalabra} picos={picos}
@@ -407,16 +463,57 @@ function Lateral({ paso, proyecto, radioAlDia, queda, variaciones, advertencias,
   );
 }
 
-/** La onda de todo el video: lo que sale, oscuro y tachado con lápiz; los bordes de cada tramo se arrastran. */
-function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar, escuchar, mirar }: {
+/** Las notas para el agente: dónde y qué. Se escriben con M; tocar una lleva el video ahí. */
+function Notas({ notas, nueva, ir, guardar, cerrar }: { notas: Nota[]; nueva?: number; ir: (t: number) => void; guardar: (n: Nota[]) => void; cerrar: () => void }) {
+  const [texto, setTexto] = useState("");
+  useEffect(() => setTexto(""), [nueva]);
+  if (!notas.length && nueva === undefined) return <p className="mt-3 border-t border-raya pt-2 text-[13px] text-gris">Para dejarle una nota al agente en un momento del video, tocá <span className="cifras text-papel">M</span>.</p>;
+  return (
+    <div className="mt-3 flex min-h-0 flex-col">
+      <h2 className="mb-1 text-[13px] font-semibold text-gris">Notas para el agente ({notas.length})</h2>
+      {nueva !== undefined && (
+        <form className="flex items-center gap-2 border-t border-raya py-1.5" onSubmit={(e) => { e.preventDefault(); if (texto.trim()) guardar([...notas, { t: Math.round(nueva * 100) / 100, texto: texto.trim() }].sort((a, b) => a.t - b.t)); cerrar(); }}>
+          <span className="cifras w-[52px] shrink-0 text-[12.5px] text-gris">{reloj(nueva).slice(0, -3)}</span>
+          <input autoFocus value={texto} onChange={(e) => setTexto(e.target.value)} onKeyDown={(e) => e.key === "Escape" && cerrar()} maxLength={500}
+            placeholder="Qué querés que haga acá (Enter guarda, Esc cancela)" aria-label="Nota para el agente"
+            className="min-w-0 flex-1 rounded-[3px] border border-raya-fuerte bg-base px-2 py-1 text-[14px] text-papel placeholder:text-gris focus:border-papel focus:outline-none" />
+        </form>
+      )}
+      <ol className="min-h-0 overflow-y-auto pr-1">
+        {notas.map((n, k) => (
+          <li key={`${n.t}-${k}`} className="group flex items-stretch border-t border-raya hover:bg-tira">
+            <button onClick={() => ir(n.t)} className="grid flex-1 grid-cols-[52px_1fr] gap-3 py-2 text-left text-[14px]">
+              <span className="cifras text-[12.5px] leading-6 text-gris">{reloj(n.t).slice(0, -3)}</span>
+              <span className="text-papel/90">{n.texto}</span>
+            </button>
+            <button onClick={() => guardar(notas.filter((_, x) => x !== k))} title="Borrar esta nota" aria-label={`Borrar la nota de ${reloj(n.t)}`}
+              className="px-2 text-gris opacity-40 group-hover:opacity-100 hover:text-papel focus-visible:opacity-100"><X size={15} /></button>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+const ZOOM_MAX = 64;
+const BOTON_ONDA = "grid size-6 place-items-center rounded-[3px] text-gris hover:bg-cuadro hover:text-papel disabled:opacity-30 disabled:hover:bg-transparent";
+
+/** La onda del video: lo que sale, oscuro y tachado con lápiz; los bordes de cada tramo se arrastran. Con zoom, la onda
+ *  se desplaza y el lienzo dibuja solo lo que se ve. */
+function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias, cambiar, cortar, recuperar, escuchar, mirar, notas, puntos, conIman, setConIman, zoom: mando }: {
   picos: number[]; total: number; tramos: Tramo[]; motivo: (a: number, b: number) => string | undefined; t?: number;
   sel?: Borde; elegir: (b?: Borde) => void; ir: (t: number) => void; advertencias: { texto: string; t: number }[];
   cambiar: (t: Tramo[]) => void; cortar: (a: number, b: number) => void; recuperar: (a: number, b: number) => void; escuchar: (a: number, b: number) => void; mirar: (t: number) => void;
+  notas: Nota[]; puntos: number[]; conIman: boolean; setConIman: (f: (x: boolean) => boolean) => void; zoom: RefObject<((z: Zoom) => void) | undefined>;
 }) {
   const [regla, setRegla] = useState(false); // arrastrando sobre la regla: mueve el video
   const [puntero, setPuntero] = useState<number>(); // dónde está el mouse, para mostrar su tiempo
+  const visor = useRef<HTMLDivElement>(null); // lo que se ve; adentro, `caja` mide zoom × su ancho
   const caja = useRef<HTMLDivElement>(null);
   const lienzo = useRef<HTMLCanvasElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const [ventana, setVentana] = useState({ izq: 0, ancho: 0 }); // en px de la caja: qué parte se ve
+  const ancla = useRef<{ t: number; x: number }>(undefined); // al cambiar el zoom, este tiempo queda en este x del visor
   const [arrastre, setArrastre] = useState<{ b: Borde; base: Tramo[]; vista: Tramo[] }>();
   const [marca, setMarca] = useState<[number, number]>(); // arrastrar sobre la onda (fuera de un borde) marca un tramo para cortar
   const soltarMarca = () => {
@@ -428,110 +525,172 @@ function Linea({ picos, total, tramos, motivo, t, sel, elegir, ir, advertencias,
   const ver = arrastre?.vista ?? tramos;
   const pct = (x: number) => `${(x / total) * 100}%`;
   const tiempo = (clientX: number) => { const r = caja.current!.getBoundingClientRect(); return ((clientX - r.left) / r.width) * total; };
+  const porSegundo = (ventana.ancho * zoom) / (total || 1);
+  /** Con el imán, a menos de 8 px de un silencio o del borde de una palabra, se pega ahí. Alt lo suelta. */
+  const pegar = (x: number, alt: boolean) => (alt || !puntos.length ? x : imanar(x, puntos, 8 / (porSegundo || 1)));
+
+  const cambiarZoom = (z: number, t0?: number, x0?: number) => {
+    const v = visor.current!, nz = Math.max(1, Math.min(ZOOM_MAX, z));
+    const x = x0 ?? v.clientWidth / 2;
+    const en = t0 ?? ((v.scrollLeft + x) / (v.clientWidth * zoom)) * total;
+    ancla.current = { t: en, x };
+    setZoom(nz);
+  };
+  const enVista = (x?: number) => x !== undefined && x >= (ventana.izq / (ventana.ancho * zoom)) * total && x <= ((ventana.izq + ventana.ancho) / (ventana.ancho * zoom)) * total;
+  mando.current = (z) => cambiarZoom(z === "todo" ? 1 : z === "mas" ? zoom * 2 : zoom / 2, z !== "todo" && enVista(t) ? t : undefined, z !== "todo" && enVista(t) && t !== undefined ? (t / total) * visor.current!.clientWidth * zoom - visor.current!.scrollLeft : undefined);
+  useLayoutEffect(() => {
+    const v = visor.current!, a = ancla.current;
+    if (!a) return;
+    ancla.current = undefined;
+    v.scrollLeft = (a.t / total) * v.clientWidth * zoom - a.x;
+    setVentana({ izq: v.scrollLeft, ancho: v.clientWidth });
+  }, [zoom, total]);
+  useEffect(() => {
+    const v = visor.current!;
+    const medir = () => setVentana({ izq: v.scrollLeft, ancho: v.clientWidth });
+    medir();
+    const o = new ResizeObserver(medir);
+    o.observe(v);
+    v.addEventListener("scroll", medir, { passive: true });
+    // Pellizco del trackpad (llega como rueda con ctrl): zoom alrededor del puntero. No pasivo: si no, el navegador hace zoom de la página.
+    const rueda = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const x = e.clientX - v.getBoundingClientRect().left;
+      setZoom((z) => {
+        const nz = Math.max(1, Math.min(ZOOM_MAX, z * Math.exp(-e.deltaY * 0.01)));
+        ancla.current = { t: ((v.scrollLeft + x) / (v.clientWidth * z)) * total, x };
+        return nz;
+      });
+    };
+    v.addEventListener("wheel", rueda, { passive: false });
+    return () => { o.disconnect(); v.removeEventListener("scroll", medir); v.removeEventListener("wheel", rueda); };
+  }, [total]);
+  // Con zoom, el cabezal no se va de la vista: al salirse (reproduciendo o al saltar), la onda lo sigue.
+  useEffect(() => {
+    const v = visor.current!;
+    if (zoom === 1 || t === undefined || arrastre || regla) return;
+    const x = (t / total) * v.clientWidth * zoom;
+    if (x < v.scrollLeft || x > v.scrollLeft + v.clientWidth - 20) v.scrollLeft = x - v.clientWidth * 0.1;
+  }, [t, zoom, total, arrastre, regla]);
 
   useEffect(() => {
     const c = lienzo.current!;
-    const dibujar = () => {
-      const { width, height } = c.getBoundingClientRect();
-      const k = devicePixelRatio;
-      c.width = width * k; c.height = height * k;
-      const g = c.getContext("2d")!;
-      g.scale(k, k);
-      g.fillStyle = "#f2f0ea";
-      const n = Math.floor(width / 2);
-      for (let i = 0; i < n; i++) {
-        const desde = Math.floor((i / n) * (total * POR_SEGUNDO)), hasta = Math.floor(((i + 1) / n) * (total * POR_SEGUNDO));
-        let m = 0;
-        for (let j = desde; j < hasta && j < picos.length; j++) m = Math.max(m, picos[j]);
-        const h = Math.max(1, (m / 255) * (height - 8));
-        g.fillRect(i * 2, (height - h) / 2, 1.2, h);
-      }
-    };
-    dibujar();
-    const o = new ResizeObserver(dibujar);
-    o.observe(c);
-    return () => o.disconnect();
-  }, [picos, total]);
+    const { izq, ancho } = ventana;
+    if (!ancho) return;
+    const height = c.getBoundingClientRect().height, k = devicePixelRatio;
+    c.width = ancho * k; c.height = height * k;
+    const g = c.getContext("2d")!;
+    g.scale(k, k);
+    g.fillStyle = "#f2f0ea";
+    const n = Math.floor(ancho / 2), todo = ancho * zoom;
+    for (let i = 0; i < n; i++) {
+      const desde = Math.floor(((izq + i * 2) / todo) * total * POR_SEGUNDO), hasta = Math.max(desde + 1, Math.floor(((izq + i * 2 + 2) / todo) * total * POR_SEGUNDO));
+      let m = 0;
+      for (let j = desde; j < hasta && j < picos.length; j++) m = Math.max(m, picos[j]);
+      const h = Math.max(1, (m / 255) * (height - 8));
+      g.fillRect(i * 2, (height - h) / 2, 1.2, h);
+    }
+  }, [picos, total, ventana, zoom]);
 
-  const cada = total > 90 ? 10 : 5;
+  // Una marca de la regla cada tanto, que no queden a menos de 64 px.
+  const cada = [1, 2, 5, 10, 15, 30, 60].find((c) => c * porSegundo >= 64) ?? 120;
   return (
-    <div className="border-t border-raya bg-tira px-6 pt-2 pb-1">
-      {/* La regla: clic o arrastre mueven el video, como en cualquier editor. Sobre la onda, arrastrar corta. */}
-      <div className="relative h-5 cursor-pointer select-none" title="Clic o arrastrá para mover el video"
-        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setRegla(true); ir(Math.max(0, Math.min(total, tiempo(e.clientX)))); }}
-        onPointerMove={(e) => { const x = Math.max(0, Math.min(total, tiempo(e.clientX))); setPuntero(x); if (regla) ir(x); }}
-        onPointerUp={() => setRegla(false)} onPointerCancel={() => setRegla(false)} onPointerLeave={() => setPuntero(undefined)}>
-        {Array.from({ length: Math.floor(total / cada) + 1 }, (_, i) => (
-          <span key={i} className="cifras absolute top-0 -translate-x-1/2 text-[10.5px] text-gris" style={{ left: pct(i * cada) }}>{minutos(i * cada)}</span>
-        ))}
-        {t !== undefined && <span aria-hidden className="pointer-events-none absolute bottom-0 z-10 h-0 w-0 -translate-x-1/2 border-x-[6px] border-t-[8px] border-x-transparent border-t-white" style={{ left: pct(t) }} />}
-        {puntero !== undefined && <span className="cifras pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded-[2px] bg-papel px-1 text-[10.5px] leading-4 text-base" style={{ left: pct(puntero) }}>{reloj(puntero)}</span>}
-      </div>
-      <div
-        ref={caja}
-        className="relative h-[76px] cursor-text select-none"
-        onPointerDown={(e) => {
-          if ((e.target as Element).closest("button")) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setMarca([tiempo(e.clientX), tiempo(e.clientX)]);
-        }}
-        onPointerMove={(e) => { setPuntero(tiempo(e.clientX)); if (marca) setMarca([marca[0], tiempo(e.clientX)]); }}
-        onPointerUp={soltarMarca}
-        onPointerCancel={() => setMarca(undefined)}
-        onPointerLeave={() => setPuntero(undefined)}
-      >
-        <canvas ref={lienzo} className="absolute inset-0 h-full w-full opacity-80" />
-        {huecos(ver, total).map(([a, b]) => (
-          <div key={a} title={motivo(a, b) ?? "pausa"} className="group absolute inset-y-0 bg-tira/80" style={{ left: pct(a), width: pct(b - a) }}>
-            <svg aria-hidden className="tachar absolute inset-0 h-full w-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 100 10">
-              <path d="M0 5.6 L100 4.4" stroke="var(--color-lapiz)" strokeWidth={2.4} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
-            </svg>
-            {!arrastre && (
-              <span className="absolute top-1 left-1/2 z-10 flex -translate-x-1/2 gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-                <button onClick={() => escuchar(a, b)} title="Escuchar este corte: 2 s antes y 2 s después (/)" aria-label={`Escuchar el corte ${reloj(a)}–${reloj(b)}`}
-                  className="grid size-5 place-items-center rounded-full bg-base text-papel ring-1 ring-raya-fuerte"><Play size={10} fill="currentColor" /></button>
-                <button onClick={() => recuperar(a, b)} title="Quitar este corte" aria-label={`Quitar el corte ${reloj(a)}–${reloj(b)}`}
-                  className="grid size-5 place-items-center rounded-full bg-base text-papel ring-1 ring-raya-fuerte"><X size={12} /></button>
-              </span>
+    <div className="flex gap-2 border-t border-raya bg-tira pt-2 pb-1 pl-6 pr-2">
+      <div ref={visor} className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:thin]">
+        <div style={{ width: `${zoom * 100}%` }}>
+          {/* La regla: clic o arrastre mueven el video, como en cualquier editor. Sobre la onda, arrastrar corta. */}
+          <div className="relative h-5 cursor-pointer select-none" title="Clic o arrastrá para mover el video"
+            onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setRegla(true); ir(Math.max(0, Math.min(total, tiempo(e.clientX)))); }}
+            onPointerMove={(e) => { const x = Math.max(0, Math.min(total, tiempo(e.clientX))); setPuntero(x); if (regla) ir(x); }}
+            onPointerUp={() => setRegla(false)} onPointerCancel={() => setRegla(false)} onPointerLeave={() => setPuntero(undefined)}>
+            {Array.from({ length: Math.floor(total / cada) + 1 }, (_, i) => (
+              <span key={i} className="cifras absolute top-0 -translate-x-1/2 text-[10.5px] text-gris" style={{ left: pct(i * cada) }}>{minutos(i * cada)}</span>
+            ))}
+            {t !== undefined && <span aria-hidden className="pointer-events-none absolute bottom-0 z-10 h-0 w-0 -translate-x-1/2 border-x-[6px] border-t-[8px] border-x-transparent border-t-white" style={{ left: pct(t) }} />}
+            {puntero !== undefined && <span className="cifras pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded-[2px] bg-papel px-1 text-[10.5px] leading-4 text-base" style={{ left: pct(puntero) }}>{reloj(puntero)}</span>}
+          </div>
+          <div
+            ref={caja}
+            className="relative h-[76px] cursor-text select-none"
+            onPointerDown={(e) => {
+              if ((e.target as Element).closest("button")) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const x = pegar(tiempo(e.clientX), e.altKey);
+              setMarca([x, x]);
+            }}
+            onPointerMove={(e) => { setPuntero(tiempo(e.clientX)); if (marca) setMarca([marca[0], pegar(tiempo(e.clientX), e.altKey)]); }}
+            onPointerUp={soltarMarca}
+            onPointerCancel={() => setMarca(undefined)}
+            onPointerLeave={() => setPuntero(undefined)}
+          >
+            <canvas ref={lienzo} className="absolute inset-y-0 h-full opacity-80" style={{ left: ventana.izq, width: ventana.ancho }} />
+            {huecos(ver, total).map(([a, b]) => (
+              <div key={a} title={motivo(a, b) ?? "pausa"} className="group absolute inset-y-0 bg-tira/80" style={{ left: pct(a), width: pct(b - a) }}>
+                <svg aria-hidden className="tachar absolute inset-0 h-full w-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 100 10">
+                  <path d="M0 5.6 L100 4.4" stroke="var(--color-lapiz)" strokeWidth={2.4} vectorEffect="non-scaling-stroke" strokeLinecap="round" />
+                </svg>
+                {!arrastre && (
+                  <span className="absolute top-1 left-1/2 z-10 flex -translate-x-1/2 gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                    <button onClick={() => escuchar(a, b)} title="Escuchar este corte: 2 s antes y 2 s después (/)" aria-label={`Escuchar el corte ${reloj(a)}–${reloj(b)}`}
+                      className="grid size-5 place-items-center rounded-full bg-base text-papel ring-1 ring-raya-fuerte"><Play size={10} fill="currentColor" /></button>
+                    <button onClick={() => recuperar(a, b)} title="Quitar este corte" aria-label={`Quitar el corte ${reloj(a)}–${reloj(b)}`}
+                      className="grid size-5 place-items-center rounded-full bg-base text-papel ring-1 ring-raya-fuerte"><X size={12} /></button>
+                  </span>
+                )}
+              </div>
+            ))}
+            {marca && Math.abs(marca[1] - marca[0]) >= 0.1 && (
+              <div className="pointer-events-none absolute inset-y-0 z-20 border-x-2 border-lapiz bg-lapiz/20" style={{ left: pct(Math.min(...marca)), width: pct(Math.abs(marca[1] - marca[0])) }}>
+                <span className="cifras absolute -top-5 left-0 whitespace-nowrap text-[11px] text-lapiz">cortar {reloj(Math.abs(marca[1] - marca[0]))}</span>
+              </div>
             )}
+            {advertencias.map((a) => (
+              <span key={a.texto} title={a.texto} className="absolute -top-1 size-2.5 -translate-x-1/2 rotate-45 bg-lapiz" style={{ left: pct(a.t) }} />
+            ))}
+            {notas.map((n, k) => (
+              <button key={`${n.t}-${k}`} onClick={() => ir(n.t)} title={`Nota: ${n.texto}`} aria-label={`Nota en ${reloj(n.t)}: ${n.texto}`}
+                className="absolute bottom-0 z-20 grid size-4 -translate-x-1/2 place-items-center rounded-t-[2px] bg-papel text-base" style={{ left: pct(n.t) }}><StickyNote size={10} /></button>
+            ))}
+            {ver.flatMap(([a, b], i) => ([[a, 0], [b, 1]] as const).map(([x, lado]) => {
+              const elegido = sel?.i === i && sel.lado === lado;
+              return (
+                <button
+                  key={`${i}-${lado}`}
+                  aria-label={`${lado ? "Fin" : "Inicio"} del tramo ${i + 1}: ${reloj(x)}. Flechas para mover un cuadro.`}
+                  aria-pressed={elegido}
+                  onPointerDown={(e) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); elegir({ i, lado }); setArrastre({ b: { i, lado }, base: tramos, vista: tramos }); }}
+                  onPointerMove={(e) => {
+                    if (!arrastre) return;
+                    const vista = moverBorde(arrastre.base, arrastre.b.i, arrastre.b.lado, pegar(tiempo(e.clientX), e.altKey), total);
+                    setArrastre({ ...arrastre, vista });
+                    // El video muestra el cuadro donde queda el borde, como en un editor (si el tramo se juntó con otro, donde está el puntero).
+                    mirar(vista.length === arrastre.base.length ? vista[arrastre.b.i][arrastre.b.lado] : tiempo(e.clientX));
+                  }}
+                  onPointerUp={() => { if (arrastre && linea1(arrastre.vista) !== linea1(arrastre.base)) cambiar(arrastre.vista); setArrastre(undefined); }}
+                  onFocus={() => !elegido && elegir({ i, lado })}
+                  className="group absolute inset-y-0 z-10 w-3 -translate-x-1/2 cursor-ew-resize focus-visible:outline-none"
+                  style={{ left: pct(x) }}
+                >
+                  <span className={`absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 ${elegido ? "bg-papel" : "bg-papel/45 group-hover:bg-papel"}`} />
+                  <span className={`absolute top-0 h-3 w-2 ${lado ? "right-1/2 rounded-l-[2px]" : "left-1/2 rounded-r-[2px]"} ${elegido ? "bg-papel" : "bg-papel/45 group-hover:bg-papel"}`} />
+                  {elegido && <span className={`cifras absolute bottom-0 whitespace-nowrap rounded-[2px] bg-papel px-1 text-[11px] text-base ${lado ? "right-2" : "left-2"}`}>{reloj(x)}</span>}
+                </button>
+              );
+            }))}
+            {puntero !== undefined && !arrastre && <span className="pointer-events-none absolute inset-y-0 z-10 w-px bg-papel/30" style={{ left: pct(puntero) }} />}
+            {t !== undefined && <span className="pointer-events-none absolute inset-y-0 z-20 w-px bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.5)]" style={{ left: pct(t) }} />}
           </div>
-        ))}
-        {marca && Math.abs(marca[1] - marca[0]) >= 0.1 && (
-          <div className="pointer-events-none absolute inset-y-0 z-20 border-x-2 border-lapiz bg-lapiz/20" style={{ left: pct(Math.min(...marca)), width: pct(Math.abs(marca[1] - marca[0])) }}>
-            <span className="cifras absolute -top-5 left-0 whitespace-nowrap text-[11px] text-lapiz">cortar {reloj(Math.abs(marca[1] - marca[0]))}</span>
-          </div>
-        )}
-        {advertencias.map((a) => (
-          <span key={a.texto} title={a.texto} className="absolute -top-1 size-2.5 -translate-x-1/2 rotate-45 bg-lapiz" style={{ left: pct(a.t) }} />
-        ))}
-        {ver.flatMap(([a, b], i) => ([[a, 0], [b, 1]] as const).map(([x, lado]) => {
-          const elegido = sel?.i === i && sel.lado === lado;
-          return (
-            <button
-              key={`${i}-${lado}`}
-              aria-label={`${lado ? "Fin" : "Inicio"} del tramo ${i + 1}: ${reloj(x)}. Flechas para mover un cuadro.`}
-              aria-pressed={elegido}
-              onPointerDown={(e) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); elegir({ i, lado }); setArrastre({ b: { i, lado }, base: tramos, vista: tramos }); }}
-              onPointerMove={(e) => {
-                if (!arrastre) return;
-                const vista = moverBorde(arrastre.base, arrastre.b.i, arrastre.b.lado, tiempo(e.clientX), total);
-                setArrastre({ ...arrastre, vista });
-                // El video muestra el cuadro donde queda el borde, como en un editor (si el tramo se juntó con otro, donde está el puntero).
-                mirar(vista.length === arrastre.base.length ? vista[arrastre.b.i][arrastre.b.lado] : tiempo(e.clientX));
-              }}
-              onPointerUp={() => { if (arrastre && linea1(arrastre.vista) !== linea1(arrastre.base)) cambiar(arrastre.vista); setArrastre(undefined); }}
-              onFocus={() => !elegido && elegir({ i, lado })}
-              className="group absolute inset-y-0 z-10 w-3 -translate-x-1/2 cursor-ew-resize focus-visible:outline-none"
-              style={{ left: pct(x) }}
-            >
-              <span className={`absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 ${elegido ? "bg-papel" : "bg-papel/45 group-hover:bg-papel"}`} />
-              <span className={`absolute top-0 h-3 w-2 ${lado ? "right-1/2 rounded-l-[2px]" : "left-1/2 rounded-r-[2px]"} ${elegido ? "bg-papel" : "bg-papel/45 group-hover:bg-papel"}`} />
-              {elegido && <span className={`cifras absolute bottom-0 whitespace-nowrap rounded-[2px] bg-papel px-1 text-[11px] text-base ${lado ? "right-2" : "left-2"}`}>{reloj(x)}</span>}
-            </button>
-          );
-        }))}
-        {puntero !== undefined && !arrastre && <span className="pointer-events-none absolute inset-y-0 z-10 w-px bg-papel/30" style={{ left: pct(puntero) }} />}
-        {t !== undefined && <span className="pointer-events-none absolute inset-y-0 z-20 w-px bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.5)]" style={{ left: pct(t) }} />}
+        </div>
+      </div>
+      {/* Zoom e imán, al costado de la onda */}
+      <div role="toolbar" aria-label="Onda" className="grid shrink-0 grid-cols-2 content-start gap-0.5">
+        <button onClick={() => mando.current?.("mas")} disabled={zoom >= ZOOM_MAX} title="Acercar (⌘+ o pellizco)" aria-label="Acercar" className={BOTON_ONDA}><ZoomIn size={15} /></button>
+        <button onClick={() => mando.current?.("menos")} disabled={zoom <= 1} title="Alejar (⌘−)" aria-label="Alejar" className={BOTON_ONDA}><ZoomOut size={15} /></button>
+        <button onClick={() => mando.current?.("todo")} disabled={zoom <= 1} title="Ver todo (⇧Z)" aria-label="Ver todo" className={BOTON_ONDA}><Maximize2 size={14} /></button>
+        <button onClick={() => setConIman((x) => !x)} aria-pressed={conIman} title={`Imán ${conIman ? "prendido" : "apagado"}: los bordes se pegan a silencios y palabras (N; Alt al arrastrar lo suelta)`} aria-label="Imán"
+          className={`${BOTON_ONDA} ${conIman ? "bg-cuadro-vivo text-papel" : ""}`}><Magnet size={14} /></button>
+        <span className="cifras col-span-2 text-center text-[10.5px] text-gris">{zoom > 1 ? `×${zoom < 10 ? zoom.toFixed(1).replace(".0", "") : Math.round(zoom)}` : ""}</span>
       </div>
     </div>
   );

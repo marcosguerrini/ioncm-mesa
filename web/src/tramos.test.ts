@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { aRadio, deRadio, masRuido, hastaSilencio, hayVoz, pasarVoz, huecos, motivosPara, moverBorde, palabraQueda, quitar, rangoPalabra, sumar, umbralVoz, type Tramo } from "./tramos";
+import { acortarPausas, iman, silencios, aRadio, deRadio, masRuido, hastaSilencio, hayVoz, pasarVoz, huecos, motivosPara, moverBorde, palabraQueda, quitar, rangoPalabra, sumar, umbralVoz, type Tramo } from "./tramos";
 
 const w = [
   { text: "uno", start: 0.5, end: 1 },
@@ -31,7 +31,7 @@ test("recuperar una palabra cortada une los tramos que se tocan", () => {
 
 test("los huecos se quedan con su motivo", () => {
   expect(huecos(t, 4)).toEqual([[0, 0.3], [1.8, 2.8], [3.7, 4]]);
-  const m = motivosPara(quitar(t, 1.05, 1.85), 4, [{ a: 1.8, b: 2.8, texto: "pausa" }], { a: 1.05, b: 1.85, texto: "nuevo" });
+  const m = motivosPara(quitar(t, 1.05, 1.85), 4, [{ a: 1.8, b: 2.8, texto: "pausa" }], [{ a: 1.05, b: 1.85, texto: "nuevo" }]);
   expect(m).toEqual([{ a: 1.05, b: 2.8, texto: "pausa" }]);
 });
 
@@ -68,4 +68,18 @@ test("el tramo con más ruido es el de piso más alto, no el de voz más fuerte"
   const picos = [...seg(10, (i) => (i % 50 < 25 ? 200 : 2)), ...seg(10, (i) => (i % 50 < 25 ? 120 : 30)), ...seg(10, () => 1)];
   expect(masRuido(picos)).toBe(10);
   expect(masRuido(seg(5, () => 9))).toBe(0); // más corto que 10 s: desde el principio
+});
+
+test("silencios, imán y acortar pausas", () => {
+  // voz 0–1 s, silencio 1–2,5 s, voz 2,5–3 s, silencio corto 3–3,1 s, voz 3,1–4 s
+  const picos = Array.from({ length: 400 }, (_, i) => ((i >= 100 && i < 250) || (i >= 300 && i < 310) ? 2 : 100));
+  const q = silencios(picos, 10);
+  expect(q).toEqual([[1, 2.5]]); // los 0,1 s no llegan a pausa
+  expect(iman(1.04, [1, 2.5], 0.1)).toBe(1);
+  expect(iman(1.3, [1, 2.5], 0.1)).toBe(1.3);
+  const { tramos, sacado } = acortarPausas([[0, 4]], q, 0.5);
+  expect(sacado).toEqual([[1.25, 2.25]]);
+  expect(tramos).toEqual([[0, 1.25], [2.25, 4]]);
+  // una pausa pegada a un corte no se toca
+  expect(acortarPausas([[0, 1.5], [3, 4]], q, 0.5).sacado).toEqual([]);
 });

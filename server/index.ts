@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { z } from "zod";
 import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
 import { anotarPaso, leerPasos, textoZod, type Proyecto } from "./pasos";
-import { duracion, linea1, masRuido, minutos } from "../web/src/tramos";
+import { aRadio, duracion, linea1, masRuido, minutos } from "../web/src/tramos";
 import { aCube, hornear, LOOKS, RANGOS } from "../web/src/lut";
 import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
 import { onda } from "./onda";
@@ -113,6 +113,14 @@ app.put("/api/cortes", async (c) => {
   if (antes && texto === escribirCortes(antes)) return c.json({ ok: true }); // nada cambió: no se pierde la aprobación
   escribirArchivo(raiz, "trabajo/cortes.txt", texto);
   anotarPaso(raiz, "cortes", { estado: "cambiado", que: `queda ${queda(nuevo.tramos)} en ${nuevo.tramos.length} tramos` });
+  return c.json({ ok: true });
+});
+
+// Notas para el agente (tecla M en Cortes), en el tiempo de las tomas. No cambian el estado del paso: no son un corte.
+const Nota = z.object({ t: z.number().min(0), texto: z.string().trim().min(1).max(500) });
+app.put("/api/cortes/notas", async (c) => {
+  const { notas } = z.object({ notas: z.array(Nota).max(200) }).parse(await c.req.json());
+  anotarPaso(raiz, "cortes", { valores: { notas: notas.sort((a, b) => a.t - b.t) } });
   return c.json({ ok: true });
 });
 
@@ -437,7 +445,11 @@ app.post("/api/hyperframes", (c) => {
     // HyperFrames del video, el mismo que se corre por chat. Abrí con la Mesa solo carpetas tuyas.
     await etapa(i, ["python3", "build.py"], [0], dest);
     if (nueva) renameSync(copia, reel);
-    anotarPaso(raiz, "hyperframes", { estado: "cambiado", valores: { voz_s: Math.round(dur * 100) / 100, voz_ms: Math.round(fecha(`${REEL}/assets/clips/voz.mp4`)), color }, que: `pasó a HyperFrames (${minutos(dur)}${color ? ", con color" : ", sin color"})` });
+    // Las notas de Cortes que caen en lo que queda, llevadas al tiempo del reel (el de voz.mp4), para el agente.
+    const tramos = cortesActuales()?.tramos ?? [];
+    const notas = ((valores("cortes").notas ?? []) as z.infer<typeof Nota>[]).filter((n) => tramos.some(([a, b]) => a <= n.t && n.t <= b));
+    const notas_reel = notas.map((n) => ({ t: Math.round(aRadio(tramos, n.t) * 100) / 100, texto: n.texto }));
+    anotarPaso(raiz, "hyperframes", { estado: "cambiado", valores: { voz_s: Math.round(dur * 100) / 100, voz_ms: Math.round(fecha(`${REEL}/assets/clips/voz.mp4`)), color, notas_reel }, que: `pasó a HyperFrames (${minutos(dur)}${color ? ", con color" : ", sin color"})` });
   });
   return arrancado(c, ok);
 });
