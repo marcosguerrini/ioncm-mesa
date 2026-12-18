@@ -1,8 +1,8 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Redo2, Undo2, X } from "lucide-react";
 
 import { api, json } from "./api";
-import { colorear, curva, hornear, LOOKS, N, NEUTRO, RANGOS, sanear, type Color as Valores } from "./lut";
+import { colorear, curva, hornear, igualadas, LOOKS, N, NEUTRO, RANGOS, sanear, SIN_AJUSTE, type Ajuste, type Color as Valores } from "./lut";
 import { Aprobar, fechas, inicios, Marco, Reproductor, url, type Props } from "./Pasos";
 
 const REHACER = "Aplicar el color a la versión radio de ahora";
@@ -62,28 +62,35 @@ function crearVisor(lienzo: HTMLCanvasElement) {
 }
 
 type Vista = "despues" | "dividido" | "antes";
+/** En qué toma cae el tiempo x (0 = la primera), con `cortes` = dónde empieza cada una desde la segunda. */
+const tomaEn = (cortes: number[], x: number) => cortes.filter((c) => x >= c - 0.001).length;
 
 /** El cuadro del video con el color, a tamaño real (se achica por CSS). En «dividido» se arrastra la línea. */
-function Visor({ video, src, lut, vista }: { video: RefObject<HTMLVideoElement | null>; src?: string; lut: Float32Array; vista: Vista }) {
+/** `luts`: una por toma si están igualadas (si no, una sola); `cortes`: dónde empieza cada toma desde la segunda, en el
+ *  tiempo de este video. En cada cuadro se usa la LUT de su toma, como hace después el encode. */
+function Visor({ video, src, luts, cortes, vista }: { video: RefObject<HTMLVideoElement | null>; src?: string; luts: Float32Array[]; cortes: number[]; vista: Vista }) {
   const lienzo = useRef<HTMLCanvasElement>(null);
   const visor = useRef<ReturnType<typeof crearVisor>>(undefined);
   const [linea, setLinea] = useState(0.5);
   const corte = vista === "antes" ? 1 : vista === "despues" ? 0 : linea;
-  const dibujar = useRef((_nuevo?: boolean) => {});
-  dibujar.current = (nuevo = false) => {
+  const puesta = useRef(-1); // la LUT que tiene la placa ahora
+  const dibujar = useRef((_nuevo?: boolean, _t?: number) => {});
+  dibujar.current = (nuevo = false, t) => {
     if (!video.current || !visor.current) return;
     if (nuevo) visor.current.cuadro(video.current);
+    const i = luts.length > 1 ? Math.min(luts.length - 1, tomaEn(cortes, t ?? video.current.currentTime)) : 0;
+    if (i !== puesta.current) { visor.current.lut(luts[i]); puesta.current = i; }
     visor.current.dibujar(corte);
   };
 
   useEffect(() => { visor.current = crearVisor(lienzo.current!); }, []);
-  useEffect(() => { visor.current!.lut(lut); dibujar.current(); }, [lut]);
+  useEffect(() => { puesta.current = -1; dibujar.current(); }, [luts, cortes]);
   useEffect(() => dibujar.current(), [corte]);
   useEffect(() => {
     const v = video.current;
     if (!v) return;
     let id = 0;
-    const cuadro = () => { dibujar.current(true); id = v.requestVideoFrameCallback(cuadro); };
+    const cuadro: VideoFrameRequestCallback = (_, m) => { dibujar.current(true, m.mediaTime); id = v.requestVideoFrameCallback(cuadro); };
     id = v.requestVideoFrameCallback(cuadro);
     const quieto = () => dibujar.current(true); // en pausa no llegan cuadros nuevos: al cargar y al saltar
     v.addEventListener("loadeddata", quieto); v.addEventListener("seeked", quieto);
@@ -202,18 +209,18 @@ function usarFranja(video: RefObject<HTMLVideoElement | null>, src?: string) {
   return franja;
 }
 
-function Miniatura({ franja, v }: { franja?: Float32Array; v: Valores }) {
+function Miniatura({ franja, v, toma }: { franja?: Float32Array; v: Valores; toma?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     if (!franja) return;
-    const f = colorear(v), img = new ImageData(MW, MH);
+    const f = colorear(v, toma), img = new ImageData(MW, MH);
     for (let i = 0; i < MW * MH; i++) {
       const c = f([franja[i * 3], franja[i * 3 + 1], franja[i * 3 + 2]]);
       for (let k = 0; k < 3; k++) img.data[i * 4 + k] = Math.round(srgb(de709(c[k])) * 255);
       img.data[i * 4 + 3] = 255;
     }
     ref.current!.getContext("2d")!.putImageData(img, 0, 0);
-  }, [franja, v]);
+  }, [franja, v, toma]);
   if (!franja) return <span className="flex aspect-[3/1] w-full">{muestra(v).map((c, i) => <span key={i} className="flex-1" style={{ background: c }} />)}</span>;
   return <canvas ref={ref} width={MW} height={MH} aria-hidden className="block aspect-[3/1] w-full bg-base" />;
 }
@@ -227,7 +234,7 @@ export function Color(props: Props) {
   const [estado, setEstado] = useState<"guardado" | "guardando" | string>("guardado");
   const video = useRef<HTMLVideoElement>(null);
   const diferido = useDeferredValue(v); // arrastrando una barra, se hornea lo último sin trabar el arrastre
-  const lut = useMemo(() => hornear(diferido), [diferido]);
+
 
   // Se guarda solo, medio segundo después del último cambio: el servidor hornea el mismo color.cube.
   // Solo cuenta la respuesta del último guardado: una vieja que llega tarde no habilita aprobar ni muestra un error que ya no vale.
@@ -288,6 +295,19 @@ export function Color(props: Props) {
 
   const fuente = ms.has("radio.mp4") ? "radio.mp4" : "tomas.mp4";
   const franja = usarFranja(video, url(ms, fuente));
+  // Igualar las tomas: una LUT por toma (su corrección y después lo de todas); la toma que se ve es la que se ajusta.
+  const cuantas = inicios(proyecto).length;
+  const cortesTomas = useMemo(() => inicios(proyecto, fuente === "radio.mp4").slice(1), [proyecto, fuente]);
+  const luts = useMemo(() => (igualadas(diferido) && cuantas > 1 ? Array.from({ length: cuantas }, (_, i) => hornear(diferido, N, i)) : [hornear(diferido)]), [diferido, cuantas]);
+  const [toma, setToma] = useState(0);
+  const alTiempo = useCallback((x: number) => setToma(Math.min(cuantas - 1, tomaEn(cortesTomas, x))), [cortesTomas, cuantas]);
+  const ajuste = v.tomas[toma] ?? SIN_AJUSTE;
+  const ponerToma = (x: Partial<Ajuste>) => {
+    const tomas = Array.from({ length: cuantas }, (_, i) => v.tomas[i] ?? SIN_AJUSTE);
+    tomas[toma] = { ...tomas[toma], ...x };
+    poner({ tomas: tomas.some((a) => a.exposicion || a.temperatura) ? tomas : [] });
+  };
+  const irToma = (i: number) => { const el = video.current; if (el) el.currentTime = (i ? cortesTomas[i - 1] : 0) + 0.5; setToma(i); };
   const cubo = ms.get("color.cube");
   const alDia = !!cubo && cubo >= (ms.get("radio.mp4") ?? 0);
   const poner = (x: Partial<Valores>) => cambiar({ ...v, ...x });
@@ -296,7 +316,7 @@ export function Color(props: Props) {
     <Marco {...props}
       video={
         <div className="flex min-h-0 flex-col items-center gap-3">
-          <Reproductor video={video} src={url(ms, fuente)} marcas={inicios(proyecto, fuente === "radio.mp4")} lienzo={<Visor video={video} src={url(ms, fuente)} lut={lut} vista={vista} />} />
+          <Reproductor video={video} src={url(ms, fuente)} marcas={inicios(proyecto, fuente === "radio.mp4")} alTiempo={alTiempo} lienzo={<Visor video={video} src={url(ms, fuente)} luts={luts} cortes={cortesTomas} vista={vista} />} />
           <div role="radiogroup" aria-label="Qué se ve" className="flex rounded-[3px] bg-tira p-0.5 text-[13px]">
             {([["antes", "Antes"], ["dividido", "Antes | después"], ["despues", "Después"]] as const).map(([k, txt]) => (
               <button key={k} role="radio" aria-checked={vista === k} onClick={() => setVista(k)}
@@ -315,12 +335,33 @@ export function Color(props: Props) {
             <button onClick={() => cambiar(v)} className="self-start rounded-[3px] bg-papel px-3.5 py-1.5 text-[14px] font-semibold text-base hover:bg-white">{REHACER}</button>
           )}
           {fuente !== "radio.mp4" && <p className="text-lapiz">Falta la versión radio (Paso 4): muestro tomas.mp4 entero.</p>}
-          <button onClick={() => cambiar({ ...NEUTRO, lut: v.lut, intensidad: v.intensidad })} className="self-start rounded-[3px] border border-raya-fuerte px-3 py-1 text-[13px] text-papel hover:bg-cuadro">Volver los ajustes a cero</button>
+          <button onClick={() => cambiar({ ...NEUTRO, lut: v.lut, intensidad: v.intensidad, tomas: v.tomas })} className="self-start rounded-[3px] border border-raya-fuerte px-3 py-1 text-[13px] text-papel hover:bg-cuadro">Volver los ajustes a cero</button>
         </div>
         <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el color" listo={alDia && estado === "guardado"} rehacer={REHACER} nota={alDia ? "Después sigue pasar a HyperFrames." : "Se aprueba con el color guardado sobre la versión radio de ahora."} />
       </>}
     >
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1">
+        {cuantas > 1 && (
+          <section aria-label="Igualar las tomas" className="flex flex-col gap-3 rounded-[3px] bg-tira p-3">
+            <div className="flex items-center gap-3">
+              <h2 className="mr-auto text-[14px]">Igualar las tomas <span className="text-gris">· antes del look</span></h2>
+              <div role="radiogroup" aria-label="Toma" className="flex rounded-[3px] bg-base p-0.5 text-[13px]">
+                {Array.from({ length: cuantas }, (_, i) => {
+                  const a = v.tomas[i], tocada = !!a && (a.exposicion || a.temperatura);
+                  return (
+                    <button key={i} role="radio" aria-checked={toma === i} onClick={() => irToma(i)} title={tocada ? "Tiene su propia corrección" : undefined}
+                      className={`flex items-center gap-1.5 rounded-[2px] px-2.5 py-1 transition-colors ${toma === i ? "bg-cuadro-vivo text-papel" : "text-gris hover:text-papel"}`}>
+                      Toma {i + 1}{tocada && <span aria-label="con corrección" className="size-1.5 rounded-full bg-papel" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <Deslizador nombre={`Exposición de la toma ${toma + 1}`} valor={AJUSTES[1].ver(ajuste.exposicion)} min={RANGOS.exposicion.min} max={RANGOS.exposicion.max} paso={0.05} x={ajuste.exposicion} cambiar={(x) => ponerToma({ exposicion: x })} cero={0} />
+            <Deslizador nombre={`Temperatura de la toma ${toma + 1}`} valor={AJUSTES[0].ver(ajuste.temperatura)} min={RANGOS.temperatura.min} max={RANGOS.temperatura.max} paso={0.01} x={ajuste.temperatura} cambiar={(x) => ponerToma({ temperatura: x })} cero={0} />
+            <p className="text-[12px] text-gris">Se ajusta la toma que se ve. Dejá cada una pareja con las otras; el look y los ajustes de abajo van después, iguales para todas.</p>
+          </section>
+        )}
         <div className="flex items-center gap-1">
           <div role="tablist" aria-label="Looks" className="mr-auto flex rounded-[3px] bg-tira p-0.5 text-[13px]">
             {([["mesa", `De la Mesa (${LOOKS.length})`], ["mios", `Míos (${propios.length})`]] as const).map(([k, txt]) => (
@@ -338,7 +379,7 @@ export function Color(props: Props) {
             return (
               <button key={l.id} role="radio" aria-checked={activo} title={l.explica} onClick={() => poner({ lut: l.id })}
                 className={`relative overflow-hidden rounded-[3px] text-left transition-[filter] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
-                <Miniatura franja={franja} v={{ ...diferido, lut: l.id }} />
+                <Miniatura franja={franja} v={{ ...diferido, lut: l.id }} toma={toma} />
                 <span className={`absolute inset-x-0 bottom-0 px-2 py-0.5 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
               </button>
             );
@@ -351,7 +392,7 @@ export function Color(props: Props) {
               return (
                 <div key={l.nombre} className={`group relative overflow-hidden rounded-[3px] ${activo ? "outline-2 outline-offset-1 outline-papel" : "hover:brightness-110"}`}>
                   <button role="radio" aria-checked={activo} onClick={() => cambiar(sanear(l.valores))} className="block w-full text-left">
-                    <Miniatura franja={franja} v={sanear(l.valores)} />
+                    <Miniatura franja={franja} v={{ ...sanear(l.valores), tomas: diferido.tomas }} toma={toma} />
                     <span className={`absolute inset-x-0 bottom-0 truncate px-2 py-0.5 pr-6 text-[13px] leading-tight ${activo ? "bg-papel text-base" : "bg-base/75"}`}>{l.nombre}</span>
                   </button>
                   <button onClick={() => borrarLook(l.nombre)} title="Borrar este look" aria-label={`Borrar el look ${l.nombre}`}

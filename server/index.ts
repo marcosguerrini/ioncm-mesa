@@ -9,10 +9,10 @@ import { z } from "zod";
 import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
 import { anotarPaso, leerPasos, textoZod, type Proyecto } from "./pasos";
 import { aRadio, duracion, linea1, masRuido, minutos } from "../web/src/tramos";
-import { aCube, hornear, LOOKS, RANGOS } from "../web/src/lut";
+import { aCube, hornear, igualadas, LOOKS, MAX_TOMAS, N, RANGOS } from "../web/src/lut";
 import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
 import { onda } from "./onda";
-import { contenido } from "./hyperframes";
+import { contenido, filtroColor } from "./hyperframes";
 import { avisos, cancelar, empezar, trabajo as proceso } from "./procesos";
 
 const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { marca: { type: "string" } } });
@@ -290,7 +290,15 @@ const Color = z.object({
   lut: z.enum(LOOKS.map((l) => l.id) as [string, ...string[]]), intensidad: z.number().min(0).max(1),
   ...(Object.fromEntries(Object.entries(RANGOS).map(([k, r]) => [k, z.number().min(r.min).max(r.max)])) as Record<keyof typeof RANGOS, z.ZodNumber>),
   curvas: z.array(Punto).min(2).max(16),
+  tomas: z.array(z.object({ exposicion: z.number().min(RANGOS.exposicion.min).max(RANGOS.exposicion.max), temperatura: z.number().min(RANGOS.temperatura.min).max(RANGOS.temperatura.max) })).max(MAX_TOMAS).default([]),
 });
+const CUBO_TOMA = /^color-\d+\.cube$/;
+/** Dónde empieza cada toma desde la segunda, en cuadros de radio.mp4; undefined si no hay tomas igualadas que aplicar. */
+function cortesDeColor() {
+  const v = Color.safeParse(valores("color")), inicios = valores("tomas").inicios as number[] | null | undefined, tramos = cortesActuales()?.tramos;
+  if (!v.success || !igualadas(v.data) || !inicios || inicios.length < 2 || !tramos || !existsSync(enTrabajo(`color-${inicios.length}.cube`))) return undefined;
+  return inicios.slice(1).map((x) => Math.round(aRadio(tramos, x) * 30));
+}
 app.put("/api/color", async (c) => {
   const v = Color.parse(await c.req.json());
   const antes = Color.safeParse(valores("color"));
@@ -298,6 +306,10 @@ app.put("/api/color", async (c) => {
   const estado = leerPasos(raiz).pasos.find((p) => p.id === "color")?.estado;
   if (antes.success && JSON.stringify(antes.data) === JSON.stringify(v) && estado !== "desactualizado" && fecha("trabajo/color.cube") >= fecha("trabajo/radio.mp4") && fecha("trabajo/color.cube")) return c.json({ ok: true });
   escribirArchivo(raiz, "trabajo/color.cube", aCube(hornear(v)));
+  // Con tomas igualadas, además un cube por toma (cada uno con su corrección); sin, se borran los que hubiera.
+  const tomas = (valores("tomas").inicios as number[] | null | undefined)?.length ?? 0;
+  for (const f of readdirSync(ruta(raiz, "trabajo"))) if (CUBO_TOMA.test(f)) rmSync(ruta(raiz, `trabajo/${f}`, { escribir: true }));
+  if (igualadas(v) && tomas > 1) for (let i = 0; i < tomas; i++) escribirArchivo(raiz, `trabajo/color-${i + 1}.cube`, aCube(hornear(v, N, i)));
   anotarPaso(raiz, "color", { estado: "cambiado", valores: v, que: `${LOOKS.find((l) => l.id === v.lut)!.nombre}${v.intensidad < 1 ? ` al ${Math.round(v.intensidad * 100)} %` : ""}` });
   return c.json({ ok: true });
 });
@@ -431,7 +443,7 @@ app.post("/api/hyperframes", (c) => {
       const [voz, tmp] = [`${base}/assets/clips/voz.mp4`, `${base}/assets/clips/.voz.mp4`].map((r) => ruta(raiz, r, { escribir: true }));
       mkdirSync(dirname(voz), { recursive: true });
       // ffmpeg corre en trabajo/: el filtro nombra color.cube sin la ruta de la carpeta (que podría traer «:» o «,»).
-      const vf = "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le,lut3d=file=color.cube:interp=trilinear,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+      const vf = filtroColor(cortesDeColor());
       await etapa(i++, ["ffmpeg", "-v", "error", "-y", "-i", enTrabajo("radio.mp4"),
         ...(color ? ["-vf", vf, "-c:v", "libx264", "-crf", "14", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] : ["-c:v", "copy"]),
         "-c:a", "copy", "-movflags", "+faststart", tmp], [0], ruta(raiz, "trabajo"));

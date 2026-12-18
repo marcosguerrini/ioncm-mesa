@@ -6,12 +6,19 @@ export type Color = {
   lut: string; intensidad: number; // look y cuánto de él (0–1)
   temperatura: number; exposicion: number; contraste: number; saturacion: number; // −1–1, EV −2–2, 0.5–1.5, 0–2
   curvas: [number, number][]; // curva general, puntos 0–1 de izquierda a derecha
+  tomas: Ajuste[]; // igualar las tomas antes del look: uno por toma, en el orden del video (vacío: ninguna se toca)
 };
+/** La corrección propia de una toma: se aplica antes del look, para que todas queden parejas. */
+export type Ajuste = { exposicion: number; temperatura: number };
+export const SIN_AJUSTE: Ajuste = { exposicion: 0, temperatura: 0 };
+export const MAX_TOMAS = 30;
+/** ¿Alguna toma tiene corrección? Si no, alcanza con un solo color.cube. */
+export const igualadas = (v: Color) => v.tomas.some((a) => a.exposicion || a.temperatura);
 
 /** Rango de cada ajuste: lo usan las barras y la validación del servidor. */
 export const RANGOS = { temperatura: { min: -1, max: 1 }, exposicion: { min: -2, max: 2 }, contraste: { min: 0.5, max: 1.5 }, saturacion: { min: 0, max: 2 } } as const;
 
-export const NEUTRO: Color = { lut: "neutro", intensidad: 1, temperatura: 0, exposicion: 0, contraste: 1, saturacion: 1, curvas: [[0, 0], [1, 1]] };
+export const NEUTRO: Color = { lut: "neutro", intensidad: 1, temperatura: 0, exposicion: 0, contraste: 1, saturacion: 1, curvas: [[0, 0], [1, 1]], tomas: [] };
 export const N = 33;
 
 /** Receta de un look. Todo es opcional: sin nada, deja el color igual. */
@@ -50,6 +57,11 @@ export function sanear(x: unknown): Color {
     intensidad: num("intensidad", 0, 1, NEUTRO.intensidad),
     ...(Object.fromEntries(Object.entries(RANGOS).map(([k, r]) => [k, num(k, r.min, r.max, NEUTRO[k as keyof typeof RANGOS])])) as Pick<Color, keyof typeof RANGOS>),
     curvas: curvasOk ? (p as [number, number][]) : NEUTRO.curvas,
+    tomas: Array.isArray(o.tomas) ? o.tomas.slice(0, MAX_TOMAS).map((a) => {
+      const q = (a ?? {}) as Record<string, unknown>;
+      const n = (k: keyof Ajuste) => (typeof q[k] === "number" && q[k] >= RANGOS[k].min && q[k] <= RANGOS[k].max ? q[k] : 0);
+      return { exposicion: n("exposicion"), temperatura: n("temperatura") };
+    }) : [],
   };
 }
 
@@ -96,12 +108,17 @@ export function curva(puntos: [number, number][]): (x: number) => number {
   };
 }
 
-/** Un color de entrada (sRGB 0–1) → el de salida. */
-export function colorear(v: Color): (c: Rgb) => Rgb {
+/** Un color de entrada (sRGB 0–1) → el de salida. Con `toma`, primero su corrección propia (igualar), después lo de todas. */
+export function colorear(v: Color, toma?: number): (c: Rgb) => Rgb {
   const r = LOOKS.find((l) => l.id === v.lut)?.r ?? {};
   const k = 2 ** v.exposicion;
   const cv = curva(v.curvas);
-  return (c0) => {
+  const a = toma === undefined ? undefined : v.tomas[toma];
+  const igualar = a && (a.exposicion || a.temperatura)
+    ? (c: Rgb) => temperatura(c.map((x) => aLineal(clamp(x)) * 2 ** a.exposicion) as Rgb, a.temperatura).map(aSrgb) as Rgb
+    : (c: Rgb) => c;
+  return (c1) => {
+    const c0 = igualar(c1);
     const l = look(c0, r);
     let c = c0.map((x, i) => x + (l[i] - x) * v.intensidad) as Rgb;
     c = temperatura(c.map((x) => aLineal(clamp(x)) * k) as Rgb, v.temperatura).map(aSrgb) as Rgb; // exposición y temperatura, en luz lineal
@@ -112,8 +129,8 @@ export function colorear(v: Color): (c: Rgb) => Rgb {
 }
 
 /** La LUT N³ en el orden de .cube y de una textura 3D: rojo varía más rápido, después verde, después azul. */
-export function hornear(v: Color, n = N): Float32Array {
-  const f = colorear(v);
+export function hornear(v: Color, n = N, toma?: number): Float32Array {
+  const f = colorear(v, toma);
   const t = new Float32Array(n * n * n * 3);
   let o = 0;
   for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) {

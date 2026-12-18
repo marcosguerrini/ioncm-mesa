@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { contenido } from "./hyperframes";
+import { contenido, filtroColor } from "./hyperframes";
 
 // build.py de una plantilla de marca real, si la tenés: MESA_PLANTILLA_PRUEBA=~/…/plantilla/build.py bun test
 const PLANTILLA = (process.env.MESA_PLANTILLA_PRUEBA ?? "").replace(/^~(?=\/)/, homedir());
@@ -29,4 +29,13 @@ test("sin palabras: VOZ = None, y vuelve a la toma de voz cuando hay", () => {
   expect(contenido(sin, 4, false, true)).toMatch(/^VOZ = 'a'/m);
   const porChat = py.replace("VOZ = 'a'  # x", "VOZ = None  # sin subtítulos");
   expect(contenido(porChat, 4, false, true)).toContain("VOZ = None  # sin subtítulos");
+});
+
+test("el filtro de color cambia de LUT en el primer cuadro de cada toma", () => {
+  expect(filtroColor()).toContain("lut3d=file=color.cube:interp=trilinear,");
+  const f = filtroColor([90, 300]);
+  expect(f).toContain("lut3d=file=color-1.cube:interp=trilinear:enable='lt(n,90)'");
+  expect(f).toContain("lut3d=file=color-2.cube:interp=trilinear:enable='gte(n,90)*lt(n,300)'");
+  expect(f).toContain("lut3d=file=color-3.cube:interp=trilinear:enable='gte(n,300)'");
+  expect(f.indexOf("format=rgb48le")).toBeLessThan(f.indexOf("color-1.cube"));
 });

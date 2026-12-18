@@ -29,3 +29,18 @@ export function contenido(py: string, dur: number, nueva: boolean, conVoz = true
   // Solo se deshace el None que puso la Mesa: uno puesto por chat (reel sin subtítulos a propósito) queda.
   return py.replace(SIN_VOZ, `VOZ = '${m[1]}'  # toma a la que corresponde assets/transcript.json (la arma la Mesa)`);
 }
+
+const AL_ARCHIVO = "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le";
+const AL_VIDEO = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+/** El filtro de color del encode. Sin `cortes`, color.cube para todo. Con las tomas igualadas, color-1.cube… color-N.cube,
+ *  cada uno prendido solo en los cuadros de su toma: `cortes` son los cuadros de radio.mp4 donde empieza cada toma desde
+ *  la segunda (N − 1 números). Un solo encode, sin partir el video. */
+export function filtroColor(cortes?: number[]): string {
+  if (!cortes) return `${AL_ARCHIVO},lut3d=file=color.cube:interp=trilinear,${AL_VIDEO}`;
+  const luts = [0, ...cortes].map((desde, i) => {
+    const hasta = cortes[i];
+    const cuando = [i ? `gte(n,${desde})` : "", hasta !== undefined ? `lt(n,${hasta})` : ""].filter(Boolean).join("*") || "1";
+    return `lut3d=file=color-${i + 1}.cube:interp=trilinear:enable='${cuando}'`;
+  });
+  return [AL_ARCHIVO, ...luts, AL_VIDEO].join(",");
+}

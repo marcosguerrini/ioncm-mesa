@@ -31,3 +31,14 @@ test("sanear deja lo válido y vuelve a neutro lo que no entiende", () => {
   expect(sanear({ lut: "calido-suave", intensidad: 1.2, contraste: "x", curvas: [[0, 0]] })).toEqual(NEUTRO);
   expect(sanear(undefined)).toEqual(NEUTRO);
 });
+
+test("igualar una toma va antes del look; sin corrección, la toma queda como el resto", () => {
+  const v = sanear({ lut: "dorado", intensidad: 1, contraste: 1.2, tomas: [{ exposicion: 0, temperatura: 0 }, { exposicion: 1, temperatura: 0 }] });
+  const c: [number, number, number] = [0.3, 0.4, 0.5];
+  expect(colorear(v, 0)(c)).toEqual(colorear(v)(c));
+  // +1 EV en luz lineal, a mano, y después el mismo color de siempre
+  const lin = (x: number) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4), srgb = (x: number) => (x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055);
+  const antes = c.map((x) => srgb(Math.min(1, lin(x) * 2))) as [number, number, number];
+  colorear(v, 1)(c).forEach((x, i) => expect(x).toBeCloseTo(colorear(v)(antes)[i], 6));
+  expect(sanear({ tomas: [{ exposicion: 9, temperatura: "x" }] }).tomas).toEqual([{ exposicion: 0, temperatura: 0 }]);
+});
