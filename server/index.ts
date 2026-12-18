@@ -119,6 +119,9 @@ const cortesActuales = () => (existsSync(enTrabajo("cortes.txt")) ? leerCortes(r
 const queda = (t: Cortes["tramos"]) => minutos(duracion(t));
 const correcciones = () => (existsSync(marca.correcciones) ? [marca.correcciones] : []);
 const valores = (id: string) => (leerPasos(raiz).pasos.find((p) => p.id === id)?.valores ?? {}) as Record<string, unknown>;
+// pasos.json lo puede escribir cualquiera (un agente, una carpeta compartida) y estos números terminan dentro de filtros de ffmpeg.
+const Inicios = z.array(z.number().nonnegative().finite()).min(1).max(MAX_TOMAS);
+const inicios = () => { const r = Inicios.safeParse(valores("tomas").inicios); return r.success ? r.data : undefined; };
 const corriendo = (c: Context) => (proceso()?.estado === "corriendo" ? c.json({ error: "esperá a que termine el proceso que corre" }, 423) : undefined); // 423: ocupado, distinto de los demás 409
 const arrancado = (c: Context, ok: boolean) => (ok ? c.json({ ok }) : c.json({ error: "ya hay un proceso corriendo" }, 423));
 
@@ -259,14 +262,14 @@ app.post("/api/audio", async (c) => {
   mkdirSync(dirname(tmp), { recursive: true });
   const juntar = ["ffmpeg", "-v", "error", "-y", "-i", orig];
   // «Original» no limpia, pero lleva cada toma a −20 LUFS: grabadas a distinta distancia, no suenan a saltos al unirlas.
-  const inicios = (valores("tomas").inicios as number[] | null | undefined) ?? [0];
+  const ini = inicios() ?? [0];
   const nivel = "loudnorm=I=-20:TP=-1:LRA=11,aresample=48000";
   // loudnorm rellena al final: el segundo atrim deja cada toma con su largo exacto, o las siguientes se desfasan del video.
-  const tramos = inicios.map((d, i) => {
-    const fin = i + 1 < inicios.length ? `:end=${inicios[i + 1]}` : "", largo = i + 1 < inicios.length ? `,atrim=end=${inicios[i + 1] - d}` : "";
+  const tramos = ini.map((d, i) => {
+    const fin = i + 1 < ini.length ? `:end=${ini[i + 1]}` : "", largo = i + 1 < ini.length ? `,atrim=end=${ini[i + 1] - d}` : "";
     return `[0:a]atrim=start=${d}${fin},asetpts=PTS-STARTPTS,${nivel}${largo},asetpts=PTS-STARTPTS[a${i}]`;
   });
-  const grafo = `${tramos.join(";")};${inicios.map((_, i) => `[a${i}]`).join("")}concat=n=${inicios.length}:v=0:a=1[a]`;
+  const grafo = `${tramos.join(";")};${ini.map((_, i) => `[a${i}]`).join("")}concat=n=${ini.length}:v=0:a=1[a]`;
   const ok = empezar("audio", l.original ? ["Nivelando el audio original"] : ["Limpiando la voz", "Uniéndola al video"], S, async (etapa) => {
     if (l.original) await etapa(0, [...juntar, "-filter_complex", grafo, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", tmp]);
     else {
@@ -301,10 +304,11 @@ app.post("/api/audio/prueba", async (c) => {
   const { desde, ...l } = Limpieza.extend({ desde: z.number().min(0) }).parse(await c.req.json());
   const falta = sinOriginal(c) ?? corriendo(c);
   if (falta) return falta;
-  const orig = enTrabajo("tomas-original.mp4");
+  const r = raiz; // si se cambia de proyecto durante el ffprobe, todo sigue en este
+  const orig = ruta(r, "trabajo/tomas-original.mp4");
   const dur = await duracionDe(orig);
   const inicio = Math.max(0, Math.min(desde, dur - 10)); // deep-filter se cae con un tramo vacío
-  const [tramo, a, b] = ["trabajo/.mesa/prueba.wav", "trabajo/.mesa/prueba-a.wav", "trabajo/.mesa/prueba-b.wav"].map((r) => ruta(raiz, r, { escribir: true }));
+  const [tramo, a, b] = ["trabajo/.mesa/prueba.wav", "trabajo/.mesa/prueba-a.wav", "trabajo/.mesa/prueba-b.wav"].map((x) => ruta(r, x, { escribir: true }));
   mkdirSync(dirname(tramo), { recursive: true });
   const ok = empezar("audio-prueba", ["Recortando 10 s", "Limpiando el tramo", "Igualando el original"], S, async (etapa) => {
     prueba = undefined; // sus archivos se pisan ahora
@@ -327,9 +331,9 @@ const Color = z.object({
 const CUBO_TOMA = /^color-\d+\.cube$/;
 /** Dónde empieza cada toma desde la segunda, en cuadros de radio.mp4; undefined si no hay tomas igualadas que aplicar. */
 function cortesDeColor() {
-  const v = Color.safeParse(valores("color")), inicios = valores("tomas").inicios as number[] | null | undefined, tramos = cortesActuales()?.tramos;
-  if (!v.success || !igualadas(v.data) || !inicios || inicios.length < 2 || !tramos || !existsSync(enTrabajo(`color-${inicios.length}.cube`))) return undefined;
-  return inicios.slice(1).map((x) => Math.round(aRadio(tramos, x) * 30));
+  const v = Color.safeParse(valores("color")), ini = inicios(), tramos = cortesActuales()?.tramos;
+  if (!v.success || !igualadas(v.data) || !ini || ini.length < 2 || !tramos || !existsSync(enTrabajo(`color-${ini.length}.cube`))) return undefined;
+  return ini.slice(1).map((x) => Math.round(aRadio(tramos, x) * 30));
 }
 app.put("/api/color", async (c) => {
   const v = Color.parse(await c.req.json());
@@ -339,7 +343,7 @@ app.put("/api/color", async (c) => {
   if (antes.success && JSON.stringify(antes.data) === JSON.stringify(v) && estado !== "desactualizado" && fecha("trabajo/color.cube") >= fecha("trabajo/radio.mp4") && fecha("trabajo/color.cube")) return c.json({ ok: true });
   escribirArchivo(raiz, "trabajo/color.cube", aCube(hornear(v)));
   // Con tomas igualadas, además un cube por toma (cada uno con su corrección); sin, se borran los que hubiera.
-  const tomas = (valores("tomas").inicios as number[] | null | undefined)?.length ?? 0;
+  const tomas = inicios()?.length ?? 0;
   for (const f of readdirSync(ruta(raiz, "trabajo"))) if (CUBO_TOMA.test(f)) rmSync(ruta(raiz, `trabajo/${f}`, { escribir: true }));
   if (igualadas(v) && tomas > 1) for (let i = 0; i < tomas; i++) escribirArchivo(raiz, `trabajo/color-${i + 1}.cube`, aCube(hornear(v, N, i)));
   anotarPaso(raiz, "color", { estado: "cambiado", valores: v, que: `${LOOKS.find((l) => l.id === v.lut)!.nombre}${v.intensidad < 1 ? ` al ${Math.round(v.intensidad * 100)} %` : ""}` });
