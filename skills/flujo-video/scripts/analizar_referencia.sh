@@ -5,7 +5,7 @@
 # Uso: analizar_referencia.sh <video.mp4> [carpeta_salida] [intervalo_s=0.5]
 # Salida: <carpeta>/frames/*.jpg, <carpeta>/hojas/hoja_NN.jpg (4x4 cuadros = 8 s c/u),
 #         <carpeta>/informe.md (ficha técnica + cortes + audio), <carpeta>/audio.wav
-export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
+export LC_ALL=C PYTHONUTF8=1  # números con punto aunque el sistema esté en español (awk y printf usan la coma); PYTHONUTF8: Python en Windows escribe «» y ✅ sin romperse
 set -euo pipefail
 
 IN="${1:?Uso: analizar_referencia.sh <video> [salida] [intervalo]}"

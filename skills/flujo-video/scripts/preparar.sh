@@ -2,7 +2,7 @@
 # Deja las tomas listas para cortar: SDR (el iPhone graba en HDR), voz limpia (limpiar-voz), 30 fps,
 # todas unidas en un solo archivo. Imprime dónde empieza cada toma dentro del resultado.
 # Uso: preparar.sh <salida.mp4> <toma1> [toma2 ...]     SIN_LIMPIAR=1 conserva el audio original (tomas sin voz)
-export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
+export LC_ALL=C PYTHONUTF8=1  # números con punto aunque el sistema esté en español (awk y printf usan la coma); PYTHONUTF8: Python en Windows escribe «» y ✅ sin romperse
 set -euo pipefail
 [ $# -ge 2 ] || { sed -n '2,4p' "$0"; exit 1; }
 sal=$1; shift
@@ -17,14 +17,15 @@ for toma in "$@"; do
     if command -v avconvert >/dev/null && [ -z "${HDR_CON_FFMPEG:-}" ]; then
       avconvert -s "$toma" -o "$v" -p PresetHighestQuality --replace >/dev/null 2>&1  # tone-mapping de Apple (macOS)
     else  # Windows y Linux: tone-mapping con ffmpeg (necesita zscale; chequear.sh lo revisa)
-      ffmpeg -hide_banner -filters 2>/dev/null | grep -q zscale || { echo "$toma es HDR y este ffmpeg no tiene zscale: instalá uno que lo traiga (chequear.sh dice cuál)" >&2; exit 1; }
+      ffmpeg -hide_banner -filters 2>/dev/null | grep zscale >/dev/null ||  # sin -q: con pipefail, grep -q corta la tubería y ffmpeg sale con 141
+      { echo "$toma es HDR y este ffmpeg no tiene zscale: instalá uno que lo traiga (chequear.sh dice cuál)" >&2; exit 1; }
       ffmpeg -v error -y -i "$toma" -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p" \
         -c:v libx264 -crf 12 -preset fast -c:a copy "$v"
     fi
   fi
   a=$v
   d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v")
-  if ! ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$v" | grep -q .; then
+  if ! ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$v" | grep . >/dev/null; then
     a="$tmp/mudo$i.wav"; ffmpeg -v error -y -f lavfi -i anullsrc=r=48000:cl=stereo -t "$d" "$a"  # toma sin pista de audio: silencio
   elif [ -z "${SIN_LIMPIAR:-}" ]; then
     a="$tmp/voz$i.wav"; "$aqui/limpiar-voz" "$v" "$a" >/dev/null

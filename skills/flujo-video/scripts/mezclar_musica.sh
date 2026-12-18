@@ -4,7 +4,7 @@
 #
 # Uso: mezclar_musica.sh <video.mp4> <musica.mp3> <salida.mp4> [inicio_musica_s=0] [ganancia_db=-12]
 #   ganancia_db: más negativo = música más baja (-10 presente, -12 equilibrado, -16 discreta).
-export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
+export LC_ALL=C PYTHONUTF8=1  # números con punto aunque el sistema esté en español (awk y printf usan la coma); PYTHONUTF8: Python en Windows escribe «» y ✅ sin romperse
 set -euo pipefail
 V="${1:?video}"; M="${2:?musica}"; O="${3:?salida}"; SS="${4:-0}"; G="${5:--12}"
 

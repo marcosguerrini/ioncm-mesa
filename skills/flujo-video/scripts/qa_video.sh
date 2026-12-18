@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Control técnico de un video antes de publicarlo en Reels / TikTok / Shorts.
 # Uso: qa_video.sh <video.mp4>
-export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
+export LC_ALL=C PYTHONUTF8=1  # números con punto aunque el sistema esté en español (awk y printf usan la coma); PYTHONUTF8: Python en Windows escribe «» y ✅ sin romperse
 set -uo pipefail
 V="${1:?video}"
 ok(){ printf "  ✅ %s\n" "$*"; }; bad(){ printf "  ❌ %s\n" "$*"; }; warn(){ printf "  ⚠️  %s\n" "$*"; }
