@@ -5,6 +5,8 @@ import { Cortes } from "./Cortes";
 import { Audio, ESTADO, Tomas, Transcripcion } from "./Pasos";
 import { Color } from "./Color";
 import { HyperFrames } from "./HyperFrames";
+import { Atajos } from "./Atajos";
+import { reloj } from "./api";
 
 const PANTALLA = { tomas: Tomas, audio: Audio, transcripcion: Transcripcion, cortes: Cortes, color: Color, hyperframes: HyperFrames };
 
@@ -20,6 +22,7 @@ export function App() {
   const [vivo, setVivo] = useState(false);
   const [actualizado, setActualizado] = useState<Date>();
   const [actual, setActual] = useState(() => location.hash.slice(1) || "tomas");
+  const [ayuda, setAyuda] = useState(false);
 
   const ultimo = useRef(0);
   const cargar = useCallback(async () => {
@@ -58,16 +61,20 @@ export function App() {
   useEffect(() => {
     const tecla = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || t.isContentEditable || t.closest("input, textarea, select, video, audio")) return;
+      // Las flechas son del video en todos los pasos; los pasos van con los números y con [ ].
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || t.isContentEditable || t.closest("input:not([data-tiempo]), textarea, select")) return;
       const i = pasos.findIndex((p) => p.id === actual);
       const n = Number(e.key);
-      if (n >= 1 && n <= pasos.length) elegir(pasos[n - 1].id);
-      else if (e.key === "ArrowRight" && i < pasos.length - 1) elegir(pasos[i + 1].id);
-      else if (e.key === "ArrowLeft" && i > 0) elegir(pasos[i - 1].id);
+      if (e.key === "?") setAyuda((a) => !a);
+      else if (n >= 1 && n <= pasos.length) elegir(pasos[n - 1].id);
+      else if (e.key === "]" && i < pasos.length - 1) elegir(pasos[i + 1].id);
+      else if (e.key === "[" && i > 0) elegir(pasos[i - 1].id);
     };
     addEventListener("keydown", tecla);
     return () => removeEventListener("keydown", tecla);
   });
+
+  usarTitulo(proyecto);
 
   if (!proyecto) {
     return (
@@ -81,7 +88,8 @@ export function App() {
   const Pantalla = PANTALLA[paso.id as keyof typeof PANTALLA] ?? Hoja;
   return (
     <div className="flex h-screen min-w-[1180px] flex-col overflow-hidden">
-      <Encabezado proyecto={proyecto} vivo={vivo} actualizado={actualizado} />
+      <Encabezado proyecto={proyecto} vivo={vivo} actualizado={actualizado} ayuda={() => setAyuda(true)} />
+      <Atajos paso={paso.id} abierto={ayuda} cerrar={() => setAyuda(false)} />
       {proyecto.error && (
         <p role="alert" className="border-b border-lapiz/40 bg-lapiz-tinta px-6 py-2.5 text-sm text-papel">
           <b className="text-lapiz">No pude leer trabajo/pasos.json.</b> {proyecto.error}. Muestro todo pendiente hasta que se arregle.
@@ -93,7 +101,32 @@ export function App() {
   );
 }
 
-function Encabezado({ proyecto, vivo, actualizado }: { proyecto: Proyecto; vivo: boolean; actualizado?: Date }) {
+/** El título de la pestaña cuenta el proceso que corre y, si terminó mientras mirabas otra pestaña, cómo terminó. */
+function usarTitulo(proyecto?: Proyecto) {
+  const p = proyecto?.proceso;
+  const [, setSeg] = useState(0);
+  const [aviso, setAviso] = useState<string>();
+  const antes = useRef(p?.estado);
+  useEffect(() => {
+    if (antes.current === "corriendo" && p && p.estado !== "corriendo" && document.hidden)
+      setAviso(p.estado === "listo" ? "✓ Listo" : p.estado === "falló" ? "✕ Falló" : undefined);
+    antes.current = p?.estado;
+  }, [p?.estado, p]);
+  useEffect(() => {
+    if (p?.estado !== "corriendo") return;
+    const i = setInterval(() => setSeg((n) => n + 1), 1000);
+    return () => clearInterval(i);
+  }, [p?.estado]);
+  useEffect(() => {
+    const volver = () => !document.hidden && setAviso(undefined);
+    addEventListener("visibilitychange", volver);
+    return () => removeEventListener("visibilitychange", volver);
+  }, []);
+  const base = proyecto ? `${proyecto.nombre} · ionCM Mesa` : "ionCM Mesa";
+  document.title = p?.estado === "corriendo" ? `${p.etapas[p.etapa]}… ${reloj((Date.now() - p.desde) / 1000).slice(0, -3)} · ${base}` : aviso ? `${aviso} · ${base}` : base;
+}
+
+function Encabezado({ proyecto, vivo, actualizado, ayuda }: { proyecto: Proyecto; vivo: boolean; actualizado?: Date; ayuda: () => void }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-5 border-b border-raya px-6">
       <b className="text-[15px] font-bold tracking-[0.01em]">ionCM Mesa</b>
@@ -105,6 +138,7 @@ function Encabezado({ proyecto, vivo, actualizado }: { proyecto: Proyecto; vivo:
         {vivo ? "En vivo con trabajo/" : "Reconectando…"}
         {actualizado && <span className="cifras">{hora(actualizado)}</span>}
       </span>
+      <button onClick={ayuda} title="Atajos y gestos (?)" className="rounded-[3px] border border-raya-fuerte px-2.5 py-1 text-[13px] text-gris hover:bg-cuadro hover:text-papel">Atajos <span className="cifras">?</span></button>
     </header>
   );
 }

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { z } from "zod";
 import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
 import { anotarPaso, leerPasos, textoZod, type Proyecto } from "./pasos";
-import { duracion, linea1, minutos } from "../web/src/tramos";
+import { duracion, linea1, masRuido, minutos } from "../web/src/tramos";
 import { aCube, hornear, LOOKS, RANGOS } from "../web/src/lut";
 import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
 import { onda } from "./onda";
@@ -175,7 +175,13 @@ app.put("/api/tomas", async (c) => {
   const hay = crudos();
   if (new Set(nuevo).size !== nuevo.length || nuevo.some((n) => !hay.includes(n))) return c.json({ error: "esas tomas no están en crudos/" }, 400);
   if (nuevo.join("\n") === orden().join("\n")) return c.json({ ok: true });
-  anotarPaso(raiz, "tomas", { estado: "cambiado", valores: { orden: nuevo, inicios: null }, que: `orden: ${nuevo.join(", ")}` });
+  // Volver al orden con que se prepararon (deshacer) recupera dónde empieza cada toma: no hace falta prepararlas de nuevo.
+  // (Si las preparó una versión anterior de la Mesa, sin «preparadas», vale el orden y los inicios de ahora.)
+  type Prep = { orden?: string[]; inicios?: number[] | null };
+  const v = valores("tomas") as Prep & { preparadas?: Prep };
+  const prep = v.preparadas ?? (v.inicios?.length && v.orden ? { orden: v.orden, inicios: v.inicios } : undefined);
+  const inicios = prep?.orden?.join("\n") === nuevo.join("\n") ? prep.inicios : null;
+  anotarPaso(raiz, "tomas", { estado: "cambiado", valores: { orden: nuevo, inicios, ...(prep && { preparadas: prep }) }, que: `orden: ${nuevo.join(", ")}` });
   return c.json({ ok: true });
 });
 
@@ -191,7 +197,7 @@ app.post("/api/tomas/preparar", (c) => {
     renameSync(tmp, final);
     const inicios = [...sal.matchAll(/empieza en +([\d.]+) s$/gm)].map((m) => Number(m[1]));
     if (inicios.length !== lista.length) throw new Error("preparar.sh no dijo dónde empieza cada toma");
-    anotarPaso(raiz, "tomas", { estado: "aprobado", siguientes: true, valores: { orden: lista, inicios }, que: `preparó ${lista.length} tomas` });
+    anotarPaso(raiz, "tomas", { estado: "aprobado", siguientes: true, valores: { orden: lista, inicios, preparadas: { orden: lista, inicios } }, que: `preparó ${lista.length} tomas` });
   });
   return arrancado(c, ok);
 });
@@ -212,8 +218,17 @@ app.post("/api/audio", async (c) => {
   const [voz, tmp, final] = ["trabajo/.mesa/voz.wav", "trabajo/.mesa/tomas.mp4", "trabajo/tomas.mp4"].map((r) => ruta(raiz, r, { escribir: true }));
   mkdirSync(dirname(tmp), { recursive: true });
   const juntar = ["ffmpeg", "-v", "error", "-y", "-i", orig];
-  const ok = empezar("audio", l.original ? ["Copiando el audio original"] : ["Limpiando la voz", "Uniéndola al video"], S, async (etapa) => {
-    if (l.original) await etapa(0, [...juntar, "-c", "copy", "-movflags", "+faststart", tmp]);
+  // «Original» no limpia, pero lleva cada toma a −20 LUFS: grabadas a distinta distancia, no suenan a saltos al unirlas.
+  const inicios = (valores("tomas").inicios as number[] | null | undefined) ?? [0];
+  const nivel = "loudnorm=I=-20:TP=-1:LRA=11,aresample=48000";
+  // loudnorm rellena al final: el segundo atrim deja cada toma con su largo exacto, o las siguientes se desfasan del video.
+  const tramos = inicios.map((d, i) => {
+    const fin = i + 1 < inicios.length ? `:end=${inicios[i + 1]}` : "", largo = i + 1 < inicios.length ? `,atrim=end=${inicios[i + 1] - d}` : "";
+    return `[0:a]atrim=start=${d}${fin},asetpts=PTS-STARTPTS,${nivel}${largo},asetpts=PTS-STARTPTS[a${i}]`;
+  });
+  const grafo = `${tramos.join(";")};${inicios.map((_, i) => `[a${i}]`).join("")}concat=n=${inicios.length}:v=0:a=1[a]`;
+  const ok = empezar("audio", l.original ? ["Nivelando el audio original"] : ["Limpiando la voz", "Uniéndola al video"], S, async (etapa) => {
+    if (l.original) await etapa(0, [...juntar, "-filter_complex", grafo, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", tmp]);
     else {
       await etapa(0, [`${S}/limpiar-voz`, orig, voz, ...args(l)]);
       await etapa(1, [...juntar, "-i", voz, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", tmp]);
@@ -231,6 +246,12 @@ const ultimos = (): Record<string, L> => {
   try { return z.record(z.string(), Limpieza).parse(JSON.parse(readFileSync(ULTIMO, "utf8"))); } catch { return {}; } // falta o está roto: se empieza de cero
 };
 app.get("/api/audio/ultimo", (c) => c.json(ultimos()[values.marca!] ?? null));
+
+// Dónde comparar si no se elige: los 10 s con más ruido de fondo del audio sin limpiar.
+app.get("/api/audio/ruido", async (c) => {
+  if (!existsSync(enTrabajo("tomas-original.mp4"))) return c.json({ desde: null });
+  return c.json({ desde: masRuido(await onda(enTrabajo("tomas-original.mp4"), enTrabajo(".mesa/onda-original.json"))) });
+});
 
 // A/B: 10 s de tomas-original.mp4 limpios (B) contra los mismos 10 s sin limpiar pero llevados a −20 LUFS (A, con tope 0 y
 // retoque 0), así el volumen no decide la comparación. Quedan en .mesa/; la página los pide cuando el proceso termina.

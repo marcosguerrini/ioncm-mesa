@@ -14,6 +14,12 @@ export const minutos = (t: number) => { const s = Math.round(t); return `${Math.
 export const duracion = (t: Tramo[]) => t.reduce((n, [a, b]) => n + b - a, 0);
 /** Un tiempo de las tomas llevado al de radio.mp4, que solo tiene lo que queda. */
 export const aRadio = (t: Tramo[], x: number) => t.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, x) - a), 0);
+/** Lo opuesto: un tiempo de radio.mp4 llevado al de las tomas. */
+export function deRadio(t: Tramo[], x: number) {
+  let n = 0;
+  for (const [a, b] of t) { if (x <= n + b - a) return a + Math.max(0, x - n); n += b - a; }
+  return t.at(-1)?.[1] ?? x;
+}
 const aCuadro = (t: number) => r3(Math.round(t / CUADRO) * CUADRO);
 
 /** Une los tramos que se tocan o quedan a menos de un cuadro. */
@@ -52,6 +58,18 @@ export function palabraQueda(t: Tramo[], w: Palabra, picos?: number[]) {
     if (si + no > 20) return si >= no;
   }
   return adentro(t, (w.start + w.end) / 2);
+}
+
+/** Dónde empieza el tramo de `seg` segundos con más ruido de fondo: el que tiene el piso (el promedio del 20 % más bajo
+ *  de la onda) más alto. Un tramo que agarra un poco de silencio limpio baja su piso: gana el que es todo ruido. */
+export function masRuido(picos: number[], seg = 10) {
+  const n = seg * POR_SEGUNDO, k = Math.floor(n * 0.2);
+  let mejor = 0, piso = -1;
+  for (let i = 0; i + n <= picos.length; i += POR_SEGUNDO) {
+    const v = picos.slice(i, i + n).sort((a, b) => a - b).slice(0, k).reduce((x, y) => x + y, 0);
+    if (v > piso) { piso = v; mejor = i / POR_SEGUNDO; }
+  }
+  return mejor;
 }
 
 /** Lo que cuenta como voz: un sexto del pico típico del video (el percentil 90 de la onda). */

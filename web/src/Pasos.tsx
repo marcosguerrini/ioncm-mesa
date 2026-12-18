@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowDown, ArrowUp, Pause, Play, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Pause, Play, Plus, Redo2, Undo2, X } from "lucide-react";
 
 import type { Proyecto } from "../../server/pasos";
 import { api, json, reloj } from "./api";
 import { Controles } from "./Cortes";
 import { Proceso, Resultado } from "./Proceso";
-import { CUADRO, type Palabra } from "./tramos";
+import { aRadio, CUADRO, type Palabra } from "./tramos";
+import { alternar, JKL, transporte } from "./transporte";
 
 type Paso = Proyecto["pasos"][number];
 export type Props = { paso: Paso; indice: number; proyecto: Proyecto };
@@ -46,9 +47,10 @@ export function Marco({ paso, indice, proyecto, video, acciones, children }: Pro
   );
 }
 
-/** El video del paso con los controles de la Mesa (espacio reproduce). */
-/** `lienzo`: lo que se ve en lugar del video (el visor de color). El video sigue ahí, invisible, para sonar y dar cuadros. */
-export function Reproductor({ src, video, alTiempo, lienzo }: { src?: string; video: RefObject<HTMLVideoElement | null>; alTiempo?: (t: number) => void; lienzo?: ReactNode }) {
+/** El video del paso con los controles de la Mesa: espacio, ← → de a un cuadro (⇧ diez), J/K/L y una barra de tiempo.
+ *  `lienzo`: lo que se ve en lugar del video (el visor de color). El video sigue ahí, invisible, para sonar y dar cuadros.
+ *  `marcas`: dónde empieza cada toma, en segundos de este video. */
+export function Reproductor({ src, video, alTiempo, lienzo, marcas = [] }: { src?: string; video: RefObject<HTMLVideoElement | null>; alTiempo?: (t: number) => void; lienzo?: ReactNode; marcas?: number[] }) {
   const [t, setT] = useState(0);
   const [dur, setDur] = useState(0);
   const [andando, setAndando] = useState(false);
@@ -61,22 +63,36 @@ export function Reproductor({ src, video, alTiempo, lienzo }: { src?: string; vi
     id = v.requestVideoFrameCallback(cuadro);
     return () => v.cancelVideoFrameCallback(id);
   }, [andando, marcar, video]);
-  const alternar = () => { const v = video.current; if (v) void (v.paused ? v.play() : v.pause()); };
+  const play = () => alternar(video.current);
+  // La barra de tiempo mide lo mismo que el marco del video, que sale de su alto (9:16).
+  const marco = useRef<HTMLDivElement>(null);
+  const [ancho, setAncho] = useState<number>();
+  useEffect(() => {
+    const o = new ResizeObserver(([e]) => setAncho(e.borderBoxSize[0].inlineSize));
+    o.observe(marco.current!);
+    return () => o.disconnect();
+  }, []);
   const paso = (d: number) => { const v = video.current; if (v) { v.pause(); v.currentTime = Math.max(0, v.currentTime + d * CUADRO); } };
   const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
   tecla.current = (e) => {
-    if (e.key !== " " || e.metaKey || e.ctrlKey || (e.target as HTMLElement).closest("input, textarea, select")) return;
-    e.preventDefault(); // también con un botón enfocado: no lo aprieta
-    alternar();
+    const v = video.current, k = e.key.toLowerCase();
+    // La barra de tiempo es del video; las otras barras usan sus flechas.
+    if (!v || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("input:not([data-tiempo]), textarea, select")) return;
+    if (e.key === " ") play(); // también con un botón enfocado: no lo aprieta
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") paso((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1));
+    else if (JKL.has(k) && !e.shiftKey) transporte(v, k);
+    else return;
+    e.preventDefault();
   };
   useEffect(() => { const f = (e: KeyboardEvent) => tecla.current!(e); addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
 
   return (
     <section aria-label="Video" className="flex min-h-0 flex-col items-center gap-3">
-      <div className="relative flex aspect-[9/16] min-h-0 flex-1 items-center justify-center rounded-md bg-neutro p-2.5">
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-2">
+      <div ref={marco} className="relative flex aspect-[9/16] min-h-0 flex-1 items-center justify-center rounded-md bg-neutro p-2.5">
         {src ? (
           <video
-            ref={video} key={src} src={src} preload="auto" onClick={alternar}
+            ref={video} key={src} src={src} preload="auto" onClick={play}
             onLoadedMetadata={(e) => setDur(e.currentTarget.duration)} onSeeked={(e) => marcar(e.currentTarget.currentTime)}
             onPlay={() => setAndando(true)} onPause={() => setAndando(false)}
             className={lienzo ? "pointer-events-none absolute size-px opacity-0" : "max-h-full max-w-full cursor-pointer rounded-[3px] bg-base"}
@@ -94,8 +110,51 @@ export function Reproductor({ src, video, alTiempo, lienzo }: { src?: string; vi
           </>
         )}
       </div>
-      {src && <Controles andando={andando} t={t} total={dur} alternar={alternar} paso={paso} />}
+      {src && <Progreso ancho={ancho} t={t} total={dur} marcas={marcas} ir={(x) => { const v = video.current; if (v) v.currentTime = x; marcar(x); }} />}
+      </div>
+      {src && <Controles andando={andando} t={t} total={dur} alternar={play} paso={paso} />}
     </section>
+  );
+}
+
+/** Barra para ir a cualquier momento del video, con una raya donde empieza cada toma. */
+function Progreso({ ancho, t, total, marcas, ir }: { ancho?: number; t: number; total: number; marcas: number[]; ir: (t: number) => void }) {
+  return (
+    <div className="relative flex h-4 shrink-0 items-center" style={{ width: ancho }}>
+      <input type="range" data-tiempo min={0} max={total || 0} step={CUADRO} value={Math.min(t, total)} onChange={(e) => ir(Number(e.target.value))}
+        aria-label="Tiempo del video" aria-valuetext={reloj(t)} className="h-1.5 w-full cursor-pointer accent-[var(--color-papel)]" />
+      {total > 0 && marcas.filter((m) => m > 0 && m < total).map((m) => (
+        <span key={m} title={`Empieza una toma: ${reloj(m)}`} className="pointer-events-none absolute top-0.5 h-1.5 w-[2px] -translate-x-1/2 rounded-full bg-gris" style={{ left: `${(m / total) * 100}%` }} />
+      ))}
+    </div>
+  );
+}
+
+/** Dónde empieza cada toma: en tomas.mp4 o, con `enRadio`, en radio.mp4 (las que caen en un tramo que sale, donde retoma). */
+export function inicios(proyecto: Proyecto, enRadio = false): number[] {
+  const t = (proyecto.pasos.find((p) => p.id === "tomas")?.valores ?? {}) as { inicios?: number[] | null };
+  if (!t.inicios) return [];
+  if (!enRadio) return t.inicios;
+  const radio = (proyecto.pasos.find((p) => p.id === "cortes")?.valores ?? {}).radio;
+  if (typeof radio !== "string" || !radio) return [];
+  return t.inicios.map((x) => aRadio(radio.split(",").map((r) => r.split("-").map(Number) as [number, number]), x));
+}
+
+/** Deshacer y rehacer de una pantalla: los botones y ⌘Z / ⇧⌘Z (salvo escribiendo un texto). */
+export function Historial({ puede, deshacer, rehacer }: { puede: [boolean, boolean]; deshacer: () => void; rehacer: () => void }) {
+  const tecla = useRef<(e: KeyboardEvent) => void>(undefined);
+  tecla.current = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "z" || (e.target as HTMLElement).closest("input[type=text], input:not([type]), textarea")) return;
+    e.preventDefault();
+    if (e.shiftKey) rehacer(); else deshacer();
+  };
+  useEffect(() => { const f = (e: KeyboardEvent) => tecla.current!(e); addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
+  const b = "rounded-[3px] p-1.5 text-gris enabled:hover:bg-cuadro enabled:hover:text-papel disabled:opacity-30";
+  return (
+    <span className="flex">
+      <button onClick={deshacer} disabled={!puede[0]} title="Deshacer (⌘Z)" aria-label="Deshacer" className={b}><Undo2 size={16} /></button>
+      <button onClick={rehacer} disabled={!puede[1]} title="Rehacer (⇧⌘Z)" aria-label="Rehacer" className={b}><Redo2 size={16} /></button>
+    </span>
   );
 }
 
@@ -132,11 +191,13 @@ export function Accion({ paso, proyecto, titulo, explica, boton, primario, hacer
 /** Aprobado un paso, la Mesa pasa sola al que sigue. */
 export const siguiente = (proyecto: Proyecto, i: number) => { const p = proyecto.pasos[i + 1]; if (p) location.hash = p.id; };
 
-export function Aprobar({ paso, proyecto, que, listo, nota }: { paso: Paso; proyecto: Proyecto; que: string; listo: boolean; nota: string }) {
+/** `rehacer`: el botón que rehace este paso, para decir cuál tocar si quedó desactualizado. */
+export function Aprobar({ paso, proyecto, que, listo, nota, rehacer }: { paso: Paso; proyecto: Proyecto; que: string; listo: boolean; nota: string; rehacer: string }) {
   const [error, setError] = useState<string>();
   const i = proyecto.pasos.findIndex((p) => p.id === paso.id);
-  const enOrden = paso.estado !== "desactualizado" && proyecto.pasos.slice(0, i).every((p) => p.estado === "aprobado");
-  if (!enOrden) nota = paso.estado === "desactualizado" ? "Cambió un paso anterior: rehacé este antes de aprobarlo." : "Se aprueba después de los pasos anteriores.";
+  const antes = proyecto.pasos.slice(0, i).filter((p) => p.estado !== "aprobado");
+  const enOrden = paso.estado !== "desactualizado" && !antes.length;
+  if (!enOrden) nota = antes.length ? `Se aprueba después de ${antes.map((p) => p.nombre).join(", ")}.` : `Cambió un paso anterior: tocá «${rehacer}» y después aprobalo.`;
   if (paso.estado === "aprobado")
     return <p className="border-t border-raya pt-4 text-[15px]"><b className="text-lapiz">Aprobado.</b> <span className="text-gris">Si lo cambiás, vuelve a quedar para aprobar.</span></p>;
   return (
@@ -164,6 +225,7 @@ export function Tomas(props: Props) {
   const [datos, setDatos] = useState<{ tomas: Toma[]; orden: string[] }>();
   const [falla, setFalla] = useState<string>();
   const video = useRef<HTMLVideoElement>(null);
+  const atras = useRef<string[][]>([]), adelante = useRef<string[][]>([]);
   const v = (paso.valores ?? {}) as { orden?: string[]; inicios?: number[] | null };
   const clave = JSON.stringify(v.orden);
   const hay = proyecto.crudos.join("\n"); // un video nuevo en crudos/ también relee
@@ -181,9 +243,17 @@ export function Tomas(props: Props) {
   let total = 0;
   const sumados = orden.map((n) => (total += por.get(n)!.dur) - por.get(n)!.dur);
   const inicios = preparadas ? v.inicios! : sumados;
-  const guardar = (o: string[]) => {
+  const poner = (o: string[]) => {
     setDatos({ ...datos, orden: o });
     api("/api/tomas", json("PUT", { orden: o })).then(() => setFalla(undefined), (e) => setFalla(`No pude guardar el orden: ${e.message}`));
+  };
+  const guardar = (o: string[]) => { atras.current = [...atras.current.slice(-99), orden]; adelante.current = []; poner(o); };
+  const volver = (de: typeof atras, a: typeof atras) => {
+    const o = de.current.at(-1)?.filter((n) => por.has(n)); // una toma que ya no está en crudos/ no vuelve
+    if (!o?.length) return;
+    de.current = de.current.slice(0, -1);
+    a.current = [...a.current, orden];
+    poner(o);
   };
   const mover = (i: number, d: number) => { const o = [...orden]; [o[i], o[i + d]] = [o[i + d], o[i]]; guardar(o); };
   const archivo = ["tomas-original.mp4", "tomas.mp4"].find((n) => ms.has(n));
@@ -191,7 +261,7 @@ export function Tomas(props: Props) {
 
   return (
     <Marco {...props}
-      video={<Reproductor video={video} src={url(ms, archivo)} />}
+      video={<Reproductor video={video} src={url(ms, archivo)} marcas={preparadas ? inicios : []} />}
       acciones={<>
         <Accion paso={paso} proyecto={proyecto} titulo="Preparar" primario={!preparadas} boton={preparadas ? "Prepararlas de nuevo" : "Preparar las tomas"}
           hacer={() => api("/api/tomas/preparar", { method: "POST" })}
@@ -200,13 +270,16 @@ export function Tomas(props: Props) {
             {despues && <span className="mt-1.5 block">Audio, transcripción y cortes quedan desactualizados hasta rehacerlos.</span>}
           </>}
         />
-        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar las tomas" listo={preparadas} nota={preparadas ? "Después sigue el audio." : "Se aprueba después de prepararlas en este orden."} />
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar las tomas" listo={preparadas} rehacer="Prepararlas de nuevo" nota={preparadas ? "Después sigue el audio." : "Se aprueba después de prepararlas en este orden."} />
       </>}
     >
-      <p className="text-[15px] text-gris">
-        <span className="cifras text-[22px] text-papel">{reloj(total).slice(0, -3)}</span> en {orden.length} {orden.length === 1 ? "toma" : "tomas"}
-        {!preparadas && <span className="text-lapiz"> · sin preparar en este orden</span>}
-      </p>
+      <div className="flex items-baseline gap-1">
+        <p className="mr-auto text-[15px] text-gris">
+          <span className="cifras text-[22px] text-papel">{reloj(total).slice(0, -3)}</span> en {orden.length} {orden.length === 1 ? "toma" : "tomas"}
+          {!preparadas && <span className="text-lapiz"> · sin preparar en este orden</span>}
+        </p>
+        <Historial puede={[atras.current.length > 0, adelante.current.length > 0]} deshacer={() => volver(atras, adelante)} rehacer={() => volver(adelante, atras)} />
+      </div>
       <ol className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-1">
         {orden.map((n, i) => (
           <li key={n} className="grid grid-cols-[54px_1fr_auto] items-center gap-3.5 rounded-[3px] bg-cuadro p-2 pr-2.5">
@@ -307,16 +380,16 @@ export function Audio(props: Props) {
   const corriendoRef = useRef(corriendo);
   corriendoRef.current = corriendo;
   const enEspera = useRef<Limpieza>(undefined); // soltaste una barra mientras se limpiaba otro tramo: va apenas termine
-  const probar = (x: Limpieza = l) => {
+  const probar = (x: Limpieza = l, en?: number) => {
     if (x.original || !hayOriginal) return;
     if (corriendo) { enEspera.current = x; return; }
-    const desde = Math.max(0, (video.current?.currentTime ?? 0) - 5);
+    const desde = en ?? Math.max(0, (video.current?.currentTime ?? 0) - 5);
     if (prueba && mismo({ ...prueba, original: false }, x) && Math.abs(prueba.desde - desde) < 0.5) return; // ya suena eso
     setError(undefined);
     // El aviso de que corre llega por eventos, un poco tarde: si el servidor está ocupado (423), queda en espera. Si acá no se
     // ve nada corriendo (un proceso cancelado que todavía se cierra), no va a llegar aviso: se reintenta en un momento.
     api("/api/audio/prueba", json("POST", { ...x, desde })).catch((e) =>
-      e.status !== 423 ? setError(e.message) : corriendoRef.current ? (enEspera.current = x) : setTimeout(() => probar(x), 500));
+      e.status !== 423 ? setError(e.message) : corriendoRef.current ? (enEspera.current = x) : setTimeout(() => probar(x, en), 500));
   };
   useEffect(() => {
     api<Prueba | null>("/api/audio/prueba").then(setPrueba, () => setPrueba(null));
@@ -325,7 +398,7 @@ export function Audio(props: Props) {
 
   return (
     <Marco {...props}
-      video={<Reproductor video={video} src={url(ms, alDia ? "tomas.mp4" : "tomas-original.mp4")} />}
+      video={<Reproductor video={video} src={url(ms, alDia ? "tomas.mp4" : "tomas-original.mp4")} marcas={inicios(proyecto)} />}
       acciones={<>
         <Accion paso={paso} proyecto={proyecto} titulo="Limpieza de voz" puede={hayOriginal} primario={!igual(aplicada) || !alDia || paso.estado === "desactualizado"}
           boton={preset ? `Aplicar «${preset.nombre}»` : "Aplicar este ajuste"} hacer={() => api("/api/audio", json("POST", l))}
@@ -333,7 +406,7 @@ export function Audio(props: Props) {
             ? <>Arma <span className="cifras text-papel">tomas.mp4</span> con {l.original ? "el audio original" : "la voz limpia"}, sin recomprimir el video. {l.original ? "Tarda unos segundos." : "Tarda un par de minutos."}</>
             : <><span className="cifras text-papel">tomas.mp4</span> lo armó preparar.sh por chat, con la limpieza fuerte. Para elegir otra, prepará las tomas en el Paso 1.</>}
         />
-        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el audio" listo={alDia} nota={alDia ? "Después sigue la transcripción." : "Se aprueba después de aplicar una limpieza sobre las tomas de ahora."} />
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el audio" listo={alDia} rehacer={preset ? `Aplicar «${preset.nombre}»` : "Aplicar este ajuste"} nota={alDia ? "Después sigue la transcripción." : "Se aprueba después de aplicar una limpieza sobre las tomas de ahora."} />
       </>}
     >
       <div role="radiogroup" aria-label="Punto de partida" className="grid auto-cols-fr grid-flow-col gap-2">
@@ -343,7 +416,7 @@ export function Audio(props: Props) {
             <button key={p.id} role="radio" aria-checked={activa} onClick={() => { setL(p.l); probar(p.l); }}
               className={`flex flex-col items-start gap-1 rounded-[3px] px-3.5 py-2.5 text-left transition-colors ${activa ? "bg-cuadro-vivo outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"}`}>
               <b className="cartel text-[26px]">{p.nombre}</b>
-              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone el agente" : p.id === "ultima" ? (p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
+              <span className="text-[12px] text-gris">{igual(aplicada) && activa && alDia ? "en tomas.mp4" : propuesta?.id === p.id ? "propone el agente" : p.id === "ultima" ? (p.l.original ? "original" : `${p.l.reduccion} dB · ${pct(p.l.retoque)}`) : activa && enPreset?.id === p.id ? "la última aprobada" : "\u00a0"}</span>
             </button>
           );
         })}
@@ -357,7 +430,7 @@ export function Audio(props: Props) {
           posicion={Math.round(l.retoque * 20)} pasos={20} mover={(i) => setL({ ...l, original: false, retoque: i / 20 })} soltar={() => probar()} />
       </fieldset>
 
-      <AB prueba={prueba} limpieza={l} hayOriginal={hayOriginal} proceso={proceso} probar={() => probar()} video={video} />
+      <AB prueba={prueba} limpieza={l} hayOriginal={hayOriginal} proceso={proceso} probar={(en) => probar(l, en)} video={video} />
       {error && <p role="alert" className="text-[13px] text-lapiz">{error}</p>}
     </Marco>
   );
@@ -377,16 +450,25 @@ function Barra({ nombre, valor, min, max, posicion, pasos, mover, soltar }: {
         // Se suelta donde sea, también fuera de la barra; se llama al último soltar (con el valor que quedó).
         onPointerDown={() => addEventListener("pointerup", () => ultimo.current(), { once: true })}
         className="h-1.5 w-full cursor-pointer accent-[var(--color-papel)]" />
-      <span className="flex justify-between text-[12px] text-tenue"><span>{min}</span><span>{max}</span></span>
+      <span className="flex justify-between text-[12px] text-gris"><span>{min}</span><span>{max}</span></span>
     </label>
   );
 }
 
 /** Los mismos 10 s sin limpiar (A) y limpios (B), sonando juntos: cambiar de lado es silenciar uno, así nunca se pierde el punto. */
 function AB({ prueba, limpieza, hayOriginal, proceso, probar, video }: {
-  prueba: Prueba | null; limpieza: Limpieza; hayOriginal: boolean; proceso?: Proyecto["proceso"]; probar: () => void; video: RefObject<HTMLVideoElement | null>;
+  prueba: Prueba | null; limpieza: Limpieza; hayOriginal: boolean; proceso?: Proyecto["proceso"]; probar: (en?: number) => void; video: RefObject<HTMLVideoElement | null>;
 }) {
   const a = useRef<HTMLAudioElement>(null), b = useRef<HTMLAudioElement>(null);
+  // El tramo de 10 s con más ruido de fondo, para comparar sin tener que buscarlo.
+  const [ruido, setRuido] = useState<number | null>(null);
+  useEffect(() => { if (hayOriginal) api<{ desde: number | null }>("/api/audio/ruido").then((r) => setRuido(r.desde), () => setRuido(null)); }, [hayOriginal]);
+  const donde = (
+    <span className="flex flex-wrap gap-2">
+      <button onClick={() => probar()} className="rounded-[3px] border border-raya-fuerte px-2.5 py-1 text-[13px] hover:bg-cuadro-vivo">Probar donde está el video</button>
+      {ruido !== null && <button onClick={() => probar(ruido)} className="rounded-[3px] border border-raya-fuerte px-2.5 py-1 text-[13px] hover:bg-cuadro-vivo">Probar donde hay más ruido (<span className="cifras">{reloj(ruido).slice(0, -3)}</span>)</button>}
+    </span>
+  );
   const [lado, setLado] = useState<"a" | "b">("b");
   const [andando, setAndando] = useState(false);
   const [t, setT] = useState(0);
@@ -440,13 +522,14 @@ function AB({ prueba, limpieza, hayOriginal, proceso, probar, video }: {
           </div>
           <div className="h-[3px] overflow-hidden rounded-full bg-base"><div className="h-full bg-gris" style={{ width: `${(t / 10) * 100}%` }} /></div>
           {vieja
-            ? <p className="text-[13px] text-gris">Lo que suena es el ajuste anterior ({prueba.reduccion} dB, {pct(prueba.retoque)}). <button onClick={probar} className="text-papel underline underline-offset-2">Probar este</button></p>
+            ? <p className="text-[13px] text-gris">Lo que suena es el ajuste anterior ({prueba.reduccion} dB, {pct(prueba.retoque)}): probá este.</p>
             : <p className="text-[13px] text-gris">Los dos lados van a −20 LUFS, para que gane el sonido y no el volumen. Teclas A y B.</p>}
+          {!limpieza.original && donde}
         </>
       ) : (
-        <div className="text-[14px] text-gris">
+        <div className="flex flex-col gap-2.5 text-[14px] text-gris">
           <Resultado proceso={proceso} />
-          {!hayOriginal ? "Hace falta tomas-original.mp4 (Paso 1)." : limpieza.original ? "Con el audio original no hay nada que comparar." : <>Soltá una barra y se limpian 10 s alrededor de donde está el video. <button onClick={probar} className="text-papel underline underline-offset-2">Probar ahora</button></>}
+          {!hayOriginal ? "Hace falta tomas-original.mp4 (Paso 1)." : limpieza.original ? "Con el audio original no hay nada que comparar." : <>Se limpian 10 s y suenan al lado del original. También se prueba solo al soltar una barra.{donde}</>}
         </div>
       )}
     </section>
@@ -475,9 +558,22 @@ export function Transcripcion(props: Props) {
 
   const alTiempo = useCallback((t: number) => setSuena(palabras?.findIndex((w) => w.start <= t && t < w.end) ?? -1), [palabras]);
   const elegir = (i: number) => { setSel(i); setTexto(palabras![i].text); setPropio(false); setError(undefined); ir(video, palabras![i].start); };
+  // Deshacer: cada corrección es {i, de, a}; deshacerla es escribir «de» donde ahora dice «a». Lo sumado a la marca queda.
+  type Correccion = { i: number; de: string; a: string };
+  const atras = useRef<Correccion[]>([]), adelante = useRef<Correccion[]>([]);
+  const [errorHistoria, setErrorHistoria] = useState<string>();
+  const corregir = (i: number, de: string, a: string, prop: boolean) => api("/api/transcripcion/palabra", json("PUT", { i, antes: de, texto: a, propio: prop }));
   const guardar = () => {
     if (sel === undefined || !palabras) return;
-    api("/api/transcripcion/palabra", json("PUT", { i: sel, antes: palabras[sel].text, texto, propio })).then(() => setSel(undefined), (e) => setError(e.message));
+    const c = { i: sel, de: palabras[sel].text, a: texto.trim() };
+    corregir(c.i, c.de, c.a, propio).then(() => { atras.current = [...atras.current.slice(-99), c]; adelante.current = []; setSel(undefined); }, (e) => setError(e.message));
+  };
+  const volver = (de: typeof atras, a: typeof atras, hacia: "de" | "a") => {
+    const c = de.current.at(-1);
+    if (!c) return;
+    setErrorHistoria(undefined);
+    corregir(c.i, hacia === "de" ? c.a : c.de, c[hacia], false).then(() => { de.current = de.current.slice(0, -1); a.current = [...a.current, c]; setSel(undefined); },
+      (e) => { atras.current = []; adelante.current = []; setErrorHistoria(`No pude deshacer: ${e.message}`); }); // la transcripción cambió: el historial ya no vale
   };
   // Renglones: se corta en cada pausa de más de 0,6 s, como se habla.
   const renglones: number[][] = [];
@@ -486,7 +582,7 @@ export function Transcripcion(props: Props) {
 
   return (
     <Marco {...props}
-      video={<Reproductor video={video} alTiempo={alTiempo} src={url(ms, "tomas.mp4")} />}
+      video={<Reproductor video={video} alTiempo={alTiempo} src={url(ms, "tomas.mp4")} marcas={inicios(proyecto)} />}
       acciones={<>
         {sel !== undefined && palabras && (
           <form onSubmit={(e) => { e.preventDefault(); guardar(); }} className="flex flex-col gap-2.5 rounded-md bg-tira p-4">
@@ -510,19 +606,23 @@ export function Transcripcion(props: Props) {
             ? "Volver a transcribir descarta lo que corregiste a mano, salvo los nombres propios que sumaste a la marca."
             : <>Transcribe <span className="cifras text-papel">tomas.mp4</span> palabra por palabra con las correcciones de {proyecto.marca}. Tarda unos segundos.</>}
         />
-        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar la transcripción" listo={alDia} nota={alDia ? "Después siguen los cortes." : "Se aprueba después de transcribir el audio de ahora."} />
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar la transcripción" listo={alDia} rehacer="Transcribir de nuevo" nota={alDia ? "Después siguen los cortes." : "Se aprueba después de transcribir el audio de ahora."} />
       </>}
     >
       {palabras ? (
         <>
           {palabras.length ? (
-            <p className="text-[15px] text-gris"><span className="cifras text-[22px] text-papel">{palabras.length}</span> palabras · tocá una para escucharla y corregirla.</p>
+            <div className="flex items-baseline gap-1">
+              <p className="mr-auto text-[15px] text-gris"><span className="cifras text-[22px] text-papel">{palabras.length}</span> palabras · tocá una para escucharla y corregirla.</p>
+              <Historial puede={[atras.current.length > 0, adelante.current.length > 0]} deshacer={() => volver(atras, adelante, "de")} rehacer={() => volver(adelante, atras, "a")} />
+            </div>
           ) : (
             <div role="status" className="flex max-w-[62ch] flex-col gap-1 border-l-2 border-lapiz pl-3">
               <p className="text-[16px]">No se detectaron palabras en este video.</p>
               <p className="text-[14px] text-gris">Si tiene voz, escuchalo y transcribí de nuevo: la detección puede fallar. Si no tiene (música, imágenes), aprobalo así y en Cortes se corta sobre la onda.</p>
             </div>
           )}
+          {errorHistoria && <p role="alert" className="text-[13px] text-lapiz">{errorHistoria}</p>}
           <div className="min-h-0 overflow-y-auto pr-1 text-[17px] leading-[1.75]">
             {renglones.map((r) => (
               <p key={r[0]} className="grid grid-cols-[64px_1fr] gap-3 border-t border-raya py-1.5">

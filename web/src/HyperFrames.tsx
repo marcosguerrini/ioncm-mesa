@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 
 import { api } from "./api";
 import type { Proyecto } from "../../server/pasos";
-import { Accion, Aprobar, ESTADO, Marco, Reproductor, type Props } from "./Pasos";
+import { Accion, Aprobar, ESTADO, inicios, Marco, Reproductor, type Props } from "./Pasos";
 
 /** Lo último que quedó en cada paso, tal como lo anotó quien lo hizo (la Mesa o Claude por chat). */
 const elegido = (p: Proyecto, id: string) => p.cambios.filter((c) => c.paso === id && c.que !== "aprobado").at(-1)?.que ?? "—";
@@ -23,7 +23,7 @@ export function HyperFrames(props: Props) {
 
   return (
     <Marco {...props}
-      video={<Reproductor video={video} src={pasado ? `/api/archivo/reel/assets/clips/voz.mp4?v=${v.voz_ms}` : undefined} />}
+      video={<Reproductor video={video} marcas={inicios(proyecto, true)} src={pasado ? `/api/archivo/reel/assets/clips/voz.mp4?v=${v.voz_ms}` : undefined} />}
       acciones={<>
         <Accion paso={paso} proyecto={proyecto} titulo="Plantilla de la marca" primario={!pasado || paso.estado === "desactualizado"}
           boton={pasado ? "Pasarlo de nuevo" : "Pasar a HyperFrames"} hacer={() => api("/api/hyperframes", { method: "POST" })}
@@ -39,7 +39,7 @@ export function HyperFrames(props: Props) {
             {error && <p role="alert" className="text-[13px] text-lapiz">{error}</p>}
           </div>
         )}
-        <Aprobar paso={paso} proyecto={proyecto} que="Di el OK en la vista previa" listo={pasado} nota={pasado ? "Es la 2.ª aprobación: después, render final por chat." : "Se aprueba después de pasarlo y mirarlo en la vista previa."} />
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar la vista previa" listo={pasado} rehacer="Pasarlo de nuevo" nota={pasado ? "Es la 2.ª aprobación: después, render final por chat." : "Se aprueba después de pasarlo y mirarlo en la vista previa."} />
       </>}
     >
       <h2 className="text-[13px] font-semibold text-gris">Lo que va al reel</h2>

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { aRadio, hastaSilencio, hayVoz, pasarVoz, huecos, motivosPara, moverBorde, palabraQueda, quitar, rangoPalabra, sumar, umbralVoz, type Tramo } from "./tramos";
+import { aRadio, deRadio, masRuido, hastaSilencio, hayVoz, pasarVoz, huecos, motivosPara, moverBorde, palabraQueda, quitar, rangoPalabra, sumar, umbralVoz, type Tramo } from "./tramos";
 
 const w = [
   { text: "uno", start: 0.5, end: 1 },
@@ -21,6 +21,8 @@ test("un tiempo de las tomas cae en su lugar de radio.mp4", () => {
   expect(aRadio(t, 0)).toBe(0);
   expect(aRadio(t, 2.3)).toBeCloseTo(1.5); // en un hueco: donde termina el tramo anterior
   expect(aRadio(t, 3)).toBeCloseTo(1.7);
+  expect(deRadio(t, 1.7)).toBeCloseTo(3); // y de vuelta
+  expect(deRadio(t, 0.2)).toBeCloseTo(0.5);
 });
 
 test("recuperar una palabra cortada une los tramos que se tocan", () => {
@@ -58,4 +60,12 @@ test("con un borde cerca, manda el sonido y no los tiempos de la transcripción"
   expect(pasarVoz(picos, 30, 1, u)).toBeUndefined(); // nada que suene en 1 s
   const corrida = Array(600).fill(90);
   expect(hastaSilencio(corrida, 3, 1, u)).toBeUndefined(); // habla sin pausas: no mueve el borde
+});
+
+test("el tramo con más ruido es el de piso más alto, no el de voz más fuerte", () => {
+  const seg = (n: number, f: (i: number) => number) => Array.from({ length: n * 100 }, (_, i) => f(i));
+  // 0–10 s: voz fuerte en silencio · 10–20 s: voz más baja sobre ruido parejo · 20–30 s: silencio
+  const picos = [...seg(10, (i) => (i % 50 < 25 ? 200 : 2)), ...seg(10, (i) => (i % 50 < 25 ? 120 : 30)), ...seg(10, () => 1)];
+  expect(masRuido(picos)).toBe(10);
+  expect(masRuido(seg(5, () => 9))).toBe(0); // más corto que 10 s: desde el principio
 });

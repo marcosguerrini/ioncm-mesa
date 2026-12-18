@@ -3,7 +3,9 @@ import { Redo2, Undo2, X } from "lucide-react";
 
 import { api, json } from "./api";
 import { colorear, curva, hornear, LOOKS, N, NEUTRO, RANGOS, sanear, type Color as Valores } from "./lut";
-import { Aprobar, fechas, Marco, Reproductor, url, type Props } from "./Pasos";
+import { Aprobar, fechas, inicios, Marco, Reproductor, url, type Props } from "./Pasos";
+
+const REHACER = "Aplicar el color a la versión radio de ahora";
 
 // ——— Visor: el video pasa por la LUT en la placa de video (WebGL2, textura 3D con filtrado trilineal, como lut3d) ———
 
@@ -249,7 +251,7 @@ export function Color(props: Props) {
     <Marco {...props}
       video={
         <div className="flex min-h-0 flex-col items-center gap-3">
-          <Reproductor video={video} src={url(ms, fuente)} lienzo={<Visor video={video} src={url(ms, fuente)} lut={lut} vista={vista} />} />
+          <Reproductor video={video} src={url(ms, fuente)} marcas={inicios(proyecto, fuente === "radio.mp4")} lienzo={<Visor video={video} src={url(ms, fuente)} lut={lut} vista={vista} />} />
           <div role="radiogroup" aria-label="Qué se ve" className="flex rounded-[3px] bg-tira p-0.5 text-[13px]">
             {([["antes", "Antes"], ["dividido", "Antes | después"], ["despues", "Después"]] as const).map(([k, txt]) => (
               <button key={k} role="radio" aria-checked={vista === k} onClick={() => setVista(k)}
@@ -265,12 +267,12 @@ export function Color(props: Props) {
             {estado === "guardando" ? "Guardando…" : estado === "guardado" ? (cubo ? "Guardado: lo que ves es lo que sale. Se aplica una sola vez, al pasar a HyperFrames." : "Todavía sin guardar: tocá un look o un ajuste.") : <span role="alert" className="text-lapiz">No pude guardar: {estado}</span>}
           </p>
           {estado !== "guardando" && (!alDia || paso.estado === "desactualizado") && cubo !== undefined && (
-            <button onClick={() => cambiar(v)} className="self-start rounded-[3px] bg-papel px-3.5 py-1.5 text-[14px] font-semibold text-base hover:bg-white">Guardar este color de nuevo</button>
+            <button onClick={() => cambiar(v)} className="self-start rounded-[3px] bg-papel px-3.5 py-1.5 text-[14px] font-semibold text-base hover:bg-white">{REHACER}</button>
           )}
           {fuente !== "radio.mp4" && <p className="text-lapiz">Falta la versión radio (Paso 4): muestro tomas.mp4 entero.</p>}
           <button onClick={() => cambiar({ ...NEUTRO, lut: v.lut, intensidad: v.intensidad })} className="self-start rounded-[3px] border border-raya-fuerte px-3 py-1 text-[13px] text-papel hover:bg-cuadro">Volver los ajustes a cero</button>
         </div>
-        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el color" listo={alDia && estado === "guardado"} nota={alDia ? "Después sigue pasar a HyperFrames." : "Se aprueba con el color guardado sobre la versión radio de ahora."} />
+        <Aprobar paso={paso} proyecto={proyecto} que="Aprobar el color" listo={alDia && estado === "guardado"} rehacer={REHACER} nota={alDia ? "Después sigue pasar a HyperFrames." : "Se aprueba con el color guardado sobre la versión radio de ahora."} />
       </>}
     >
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1">
@@ -341,7 +343,7 @@ export function Color(props: Props) {
             <button onClick={() => poner({ curvas: NEUTRO.curvas })} className="text-[12px] text-gris hover:text-papel">recta</button>
           </h2>
           <Curvas puntos={v.curvas} cambiar={(curvas) => poner({ curvas })} />
-          <p className="text-[12px] text-tenue">Clic para sumar un punto y arrastrar para moverlo. Para sacarlo: doble clic o clic derecho sobre el punto. ⌘Z deshace.</p>
+          <p className="text-[12px] text-gris">Clic para sumar un punto y arrastrar para moverlo. Para sacarlo: doble clic o clic derecho sobre el punto. ⌘Z deshace.</p>
         </div>
       </div>
     </Marco>
