@@ -90,7 +90,7 @@ export function App() {
   const paso = pasos.find((p) => p.id === actual) ?? pasos[0];
   const Pantalla = PANTALLA[paso.id as keyof typeof PANTALLA] ?? Hoja;
   return (
-    <div className="flex h-screen min-w-[1180px] flex-col overflow-hidden">
+    <div className="flex h-screen min-h-[620px] min-w-[1180px] flex-col overflow-hidden">
       <Encabezado proyecto={proyecto} vivo={vivo} actualizado={actualizado} ayuda={() => setAyuda(true)} proyectos={() => setCambiando(true)} />
       <Proyectos proyecto={proyecto} abierto={cambiando} cerrar={() => setCambiando(false)} />
       <Atajos paso={paso.id} abierto={ayuda} cerrar={() => setAyuda(false)} />
@@ -132,7 +132,7 @@ function usarTitulo(proyecto?: Proyecto) {
 
 function Encabezado({ proyecto, vivo, actualizado, ayuda, proyectos }: { proyecto: Proyecto; vivo: boolean; actualizado?: Date; ayuda: () => void; proyectos: () => void }) {
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-5 border-b border-raya px-6">
+    <header className="flex h-[52px] shrink-0 items-center bajo:h-10 gap-5 border-b border-raya px-6">
       <b className="text-[15px] font-bold tracking-[0.01em]">ionCM Mesa</b>
       <span className="h-4 w-px bg-raya-fuerte" />
       <button onClick={proyectos} title={`${proyecto.carpeta}\nCambiar de proyecto`} aria-haspopup="dialog" aria-label={`Cambiar de proyecto (abierto: ${proyecto.nombre}, ${proyecto.marca})`}
@@ -153,7 +153,7 @@ function Encabezado({ proyecto, vivo, actualizado, ayuda, proyectos }: { proyect
 
 function Tira({ pasos, actual, elegir }: { pasos: Paso[]; actual: string; elegir: (id: string) => void }) {
   return (
-    <nav aria-label="Pasos" className="tira relative shrink-0 border-b border-raya bg-tira px-6 py-[18px]">
+    <nav aria-label="Pasos" className="tira relative shrink-0 border-b border-raya bg-tira px-6 py-[18px] bajo:py-[13px]">
       <ol className="grid gap-3" style={{ gridTemplateColumns: `repeat(${pasos.length}, 1fr)` }}>
         {pasos.map((p, i) => {
           const vivo = p.id === actual;
@@ -162,17 +162,17 @@ function Tira({ pasos, actual, elegir }: { pasos: Paso[]; actual: string; elegir
               <button
                 onClick={() => elegir(p.id)}
                 aria-current={vivo ? "step" : undefined}
-                className={`group relative flex h-[88px] w-full flex-col justify-between rounded-[3px] px-3.5 py-2.5 text-left transition-colors duration-150 ${
+                className={`group relative flex h-[88px] w-full flex-col justify-between bajo:h-11 bajo:flex-row bajo:items-center bajo:justify-start bajo:gap-3 bajo:py-1.5 rounded-[3px] px-3.5 py-2.5 text-left transition-colors duration-150 ${
                   vivo ? "bg-cuadro-vivo shadow-[inset_0_0_28px_rgb(242_240_234/0.07)] outline-2 outline-papel" : "bg-cuadro hover:bg-cuadro-vivo"
                 }`}
               >
-                <span className="flex items-baseline justify-between">
-                  <span className={`cartel text-[30px] ${vivo ? "text-papel" : "text-tenue"}`}>{i + 1}</span>
-                  {p.ok && <span className="text-[11.5px] text-gris">{p.ok}</span>}
+                <span className="flex items-baseline justify-between bajo:contents">
+                  <span className={`cartel text-[30px] bajo:text-[24px] ${vivo ? "text-papel" : "text-tenue"}`}>{i + 1}</span>
+                  {p.ok && <span className="text-[11.5px] text-gris bajo:hidden">{p.ok}</span>}
                 </span>
                 <span>
-                  <b className="block text-[15px] font-semibold leading-tight">{p.nombre}</b>
-                  <small className={`text-[12.5px] ${p.estado === "desactualizado" ? "text-lapiz" : "text-gris"}`}>{ESTADO[p.estado]}</small>
+                  <b className="block text-[15px] font-semibold leading-tight bajo:text-[14px]">{p.nombre}</b>
+                  <small className={`block text-[12.5px] leading-tight ${p.estado === "desactualizado" ? "text-lapiz" : "text-gris"}`}>{ESTADO[p.estado]}</small>
                 </span>
                 {p.estado === "aprobado" && <Circulo />}
               </button>
@@ -226,11 +226,11 @@ function Hoja({ paso, indice, proyecto }: { paso: Paso; indice: number; proyecto
   const cambios = proyecto.cambios.filter((c) => c.paso === paso.id).reverse();
 
   return (
-    <main className="grid min-h-0 flex-1 grid-cols-[minmax(340px,1fr)_auto_minmax(320px,1fr)] gap-8 px-6 py-6">
-      <section className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1">
+    <main className="grid min-h-0 flex-1 grid-cols-[minmax(340px,1fr)_fit-content(30%)_minmax(320px,1fr)] gap-8 px-6 py-6 bajo:py-3">
+      <section className="flex min-h-0 flex-col gap-5 overflow-y-auto pr-1 bajo:gap-3">
         <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
           <h1 className="cartel text-[56px] 2xl:text-[72px]">{paso.nombre}</h1>
-          <span className="pb-1.5 text-[14px] text-gris">Paso {indice + 1} de {proyecto.pasos.length}</span>
+          <span className="pb-1.5 text-[14px] text-gris bajo:hidden">Paso {indice + 1} de {proyecto.pasos.length}</span>
         </div>
         <p className="max-w-[62ch] text-[17px] text-papel/90">{conCifras(d.hace)}</p>
         {d.ok && <p className="-mt-2 max-w-[62ch] text-[14px] text-gris">Es tu {d.ok}: sin tu OK el video no sigue al paso siguiente.</p>}

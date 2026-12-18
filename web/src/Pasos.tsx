@@ -21,11 +21,11 @@ export const url = (ms: Map<string, number>, n?: string) => (n && ms.has(n) ? `/
  *  con las acciones abajo. */
 export function Marco({ paso, indice, proyecto, video, acciones, children }: Props & { video: ReactNode; acciones: ReactNode; children: ReactNode }) {
   return (
-    <main className="grid min-h-0 flex-1 grid-cols-[minmax(340px,1fr)_auto_minmax(320px,1fr)] gap-8 px-6 pt-5 pb-5">
+    <main className="grid min-h-0 flex-1 grid-cols-[minmax(340px,1fr)_fit-content(30%)_minmax(320px,1fr)] gap-8 px-6 pt-5 pb-5">
       <section className="flex min-h-0 flex-col gap-4">
         <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
-          <h1 className="cartel text-[48px] 2xl:text-[72px]">{paso.nombre}</h1>
-          <span className="pb-1.5 text-[14px] text-gris">Paso {indice + 1} de {proyecto.pasos.length}</span>
+          <h1 className="cartel text-[48px] 2xl:text-[72px] bajo:text-[30px]">{paso.nombre}</h1>
+          <span className="pb-1.5 text-[14px] text-gris bajo:hidden">Paso {indice + 1} de {proyecto.pasos.length}</span>
         </div>
         <p className="max-w-[62ch] text-[15px] text-gris">{paso.hace}</p>
         {children}

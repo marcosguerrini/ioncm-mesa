@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 
 export const WIN = process.platform === "win32";
+// Python en Windows lee y escribe en cp1252: el «·» del resumen de palabras.py llegaba roto y la «→» de sus avisos lo tiraba.
+if (WIN) process.env.PYTHONUTF8 = "1";
 // En Windows «bash» del PATH suele ser el de WSL (otro sistema de archivos): se busca el de Git for Windows.
 const BASH = process.env.MESA_BASH ?? ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"].find(existsSync) ?? "bash";
 

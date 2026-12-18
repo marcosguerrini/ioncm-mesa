@@ -36,6 +36,9 @@
   * { scrollbar-width: thin; scrollbar-color: var(--color-raya-fuerte) transparent; }
 }
 
+/* Pantallas bajas (notebooks, monitores de 768 px): la tira, los títulos y los márgenes se achican para dejar alto a lo que se trabaja */
+@custom-variant bajo (@media (max-height: 860px));
+
 @utility cifras { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 @utility cartel { font-family: var(--font-cartel); font-weight: 800; line-height: 0.88; text-transform: uppercase; }
 

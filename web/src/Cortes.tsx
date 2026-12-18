@@ -241,12 +241,12 @@ export function Cortes({ paso, proyecto }: { paso: Paso; proyecto: Proyecto }) {
 
   return (
     <main className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto]">
-      <div className="grid min-h-0 grid-cols-[minmax(300px,1fr)_auto_minmax(320px,1fr)] gap-8 px-6 pt-5 pb-4">
+      <div className="grid min-h-0 grid-cols-[minmax(300px,1fr)_fit-content(30%)_minmax(320px,1fr)] gap-8 px-6 pt-5 pb-4 bajo:pt-3 bajo:pb-2">
         {/* Izquierda: lo que sale, con su motivo */}
-        <section className="flex min-h-0 flex-col gap-4">
+        <section className="flex min-h-0 flex-col gap-4 bajo:gap-2">
           <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
-            <h1 className="cartel text-[48px] 2xl:text-[72px]">{paso.nombre}</h1>
-            <span className="pb-1.5 text-[14px] text-gris">Paso 4 de 6 · 1.ª aprobación</span>
+            <h1 className="cartel text-[48px] 2xl:text-[72px] bajo:text-[30px]">{paso.nombre}</h1>
+            <span className="pb-1.5 text-[14px] text-gris bajo:hidden">Paso 4 de 6 · 1.ª aprobación</span>
           </div>
           <p className="text-[15px] text-gris">
             Queda <span className="cifras text-[22px] text-papel">{minutos(queda)}</span> de <span className="cifras text-papel">{minutos(total)}</span> en {tramos.length} tramos.
