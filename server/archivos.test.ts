@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { abrirCarpeta, escribirArchivo, Prohibido, ruta } from "./archivos";
@@ -27,7 +27,8 @@ test("rechaza salir de la carpeta", () => {
 test("crudos/ es de solo lectura", () => {
   expect(() => ruta(raiz, "crudos/IMG.MOV", { escribir: true })).toThrow(Prohibido);
   expect(() => ruta(raiz, "trabajo/../crudos/x", { escribir: true })).toThrow(Prohibido);
-  expect(() => ruta(raiz, "Crudos/IMG.MOV", { escribir: true })).toThrow(Prohibido); // macOS no distingue mayúsculas
+  // macOS y Windows no distinguen mayúsculas: ahí «Crudos/» es la misma carpeta (en Linux es otra, y se puede escribir)
+  if (existsSync(join(raiz, "CRUDOS"))) expect(() => ruta(raiz, "Crudos/IMG.MOV", { escribir: true })).toThrow(Prohibido);
 });
 
 test("un enlace roto no deja escribir fuera de la carpeta", () => {

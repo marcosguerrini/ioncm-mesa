@@ -2,7 +2,8 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { serveStatic } from "hono/bun";
 import { parseArgs } from "node:util";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { cp } from "node:fs/promises";
 import { homedir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
 import { z } from "zod";
@@ -13,7 +14,7 @@ import { aCube, hornear, igualadas, LOOKS, MAX_TOMAS, N, RANGOS } from "../web/s
 import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
 import { onda } from "./onda";
 import { contenido, filtroColor } from "./hyperframes";
-import { avisos, cancelar, empezar, trabajo as proceso } from "./procesos";
+import { avisos, cancelar, empezar, trabajo as proceso, WIN } from "./procesos";
 
 const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { marca: { type: "string" } } });
 if (positionals.length > 1) {
@@ -187,6 +188,7 @@ const orden = () => {
   const o = valores("tomas").orden, hay = crudos();
   return Array.isArray(o) ? o.filter((n): n is string => hay.includes(n)) : hay;
 };
+const TONEMAP = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
 const salida = async (cmd: string[]) => {
   const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
   const t = await new Response(p.stdout).text();
@@ -200,11 +202,19 @@ const duracionDe = async (p: string) => {
 };
 app.get("/api/tomas", async (c) => {
   const tomas = crudos().map((nombre) => ({ nombre, p: ruta(raiz, `crudos/${nombre}`) }));
-  // El cuadro lo saca macOS (qlmanage), que pasa el HDR del iPhone a SDR como en Fotos; ffmpeg lo dejaría lavado.
+  // En macOS el cuadro lo saca qlmanage, que pasa el HDR del iPhone a SDR como en Fotos; en los demás, ffmpeg con el mismo
+  // tone-mapping que preparar.sh (zscale) si el video es HDR; si no lo es, o falta zscale, un cuadro tal cual.
   const cuadros = ruta(raiz, "trabajo/.mesa/cuadros", { escribir: true });
   const png = (p: string) => join(cuadros, `${basename(p)}.png`);
   const faltan = tomas.filter((t) => !existsSync(png(t.p))).map((t) => t.p);
-  if (faltan.length) { mkdirSync(cuadros, { recursive: true }); await salida(["qlmanage", "-t", "-s", "360", "-o", cuadros, ...faltan]); }
+  if (faltan.length) mkdirSync(cuadros, { recursive: true });
+  if (faltan.length && process.platform === "darwin") await salida(["qlmanage", "-t", "-s", "360", "-o", cuadros, ...faltan]);
+  else for (const p of faltan) {
+    const cuadro = (vf: string) => salida(["ffmpeg", "-v", "error", "-y", "-i", p, "-frames:v", "1", "-vf", `${vf}scale=360:-2`, png(p)]);
+    const hdr = /smpte2084|arib-std-b67/.test(await salida(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", p]));
+    if (hdr) await cuadro(`${TONEMAP},`);
+    if (!existsSync(png(p))) await cuadro("");
+  }
   return c.json({
     orden: orden(),
     tomas: await Promise.all(tomas.map(async ({ nombre, p }) => ({ nombre, dur: await duracionDe(p), cuadro: existsSync(png(p)) ? `trabajo/.mesa/cuadros/${basename(p)}.png` : null }))),
@@ -263,7 +273,7 @@ app.post("/api/audio", async (c) => {
   const juntar = ["ffmpeg", "-v", "error", "-y", "-i", orig];
   // «Original» no limpia, pero lleva cada toma a −20 LUFS: grabadas a distinta distancia, no suenan a saltos al unirlas.
   const ini = inicios() ?? [0];
-  const nivel = "loudnorm=I=-20:TP=-1:LRA=11,aresample=48000";
+  const nivel = "loudnorm=I=-20:TP=-1:LRA=11,aresample=48000,aformat=channel_layouts=mono|stereo"; // ffmpeg 5 deja los canales sin nombre tras loudnorm
   // loudnorm rellena al final: el segundo atrim deja cada toma con su largo exacto, o las siguientes se desfasan del video.
   const tramos = ini.map((d, i) => {
     const fin = i + 1 < ini.length ? `:end=${ini[i + 1]}` : "", largo = i + 1 < ini.length ? `,atrim=end=${ini[i + 1] - d}` : "";
@@ -466,8 +476,10 @@ app.post("/api/hyperframes", (c) => {
     let i = 0;
     if (nueva) {
       rmSync(copia, { recursive: true, force: true });
-      const fuera = [".hyperframes", ".*-cache", ".thumbnails", "renders", "portadas", "assets/clips", "assets/transcript.json"].flatMap((x) => ["--exclude", x]);
-      await etapa(i++, ["rsync", "-a", ...fuera, `${marca.plantilla}/`, `${copia}/`]);
+      // Sin rsync (no viene con Git for Windows ni con todos los Linux): lo de la plantilla que no es del reel queda afuera.
+      const fuera = /(^|\/)(\.hyperframes|\.[^/]*-cache|\.thumbnails|renders|portadas|assets\/clips|assets\/transcript\.json)$/;
+      await cp(marca.plantilla, copia, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, filter: (f) => !fuera.test(relative(marca.plantilla, f).split(sep).join("/")) });
+      i++;
       for (const d of ["assets/clips", "portadas"]) mkdirSync(join(copia, d), { recursive: true });
       const nombre = basename(raiz).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "reel";
       reemplazar(join(copia, "meta.json"), JSON.stringify({ id: nombre, name: nombre }) + "\n");
@@ -507,7 +519,7 @@ app.post("/api/hyperframes", (c) => {
 let abriendo: Promise<string> | undefined; // dos clics seguidos esperan la misma
 const abrirVista = async (reel: string) => {
   // «npm run dev» usa la versión de HyperFrames que fija la plantilla en su package.json.
-  const p = Bun.spawn(["npm", "run", "dev", "--", "--background", "--no-open", "--json"], { cwd: reel, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([WIN ? "npm.cmd" : "npm", "run", "dev", "--", "--background", "--no-open", "--json"], { cwd: reel, stdout: "pipe", stderr: "pipe" });
   const URL_VISTA = /http:\/\/(?:localhost|127\.0\.0\.1):\d+[^\s"']*/;
   let texto = "", hallada = () => {};
   const encontrada = new Promise<void>((r) => (hallada = r));
@@ -611,4 +623,5 @@ try {
 Bun.serve({ hostname: "127.0.0.1", port: PUERTO, fetch: app.fetch, idleTimeout: 0 });
 const url = `http://127.0.0.1:${DEV ? 5199 : PUERTO}/`;
 console.log(`ionCM Mesa · ${basename(raiz)} (${marca.nombre}) → ${url}`);
-if (!DEV && !process.env.MESA_NO_ABRIR) Bun.spawn(["open", url]);
+const abrir = WIN ? ["cmd", "/c", "start", "", url] : process.platform === "darwin" ? ["open", url] : ["xdg-open", url];
+if (!DEV && !process.env.MESA_NO_ABRIR) try { Bun.spawn(abrir, { stdio: ["ignore", "ignore", "ignore"] }); } catch { /* sin navegador: la dirección ya salió arriba */ }

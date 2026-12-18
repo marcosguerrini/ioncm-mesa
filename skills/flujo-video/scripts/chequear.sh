@@ -1,26 +1,58 @@
 #!/usr/bin/env bash
-# Revisa que estén las herramientas del flujo y dice cómo instalar lo que falte. No instala nada.
-export LC_ALL=C  # números con punto aunque el sistema esté en español (awk y printf usan la coma)
-aqui=$(cd "$(dirname "$0")" && pwd); f=0
-si(){ printf '  ✅ %s\n' "$1"; }; no(){ printf '  ❌ %s → %s\n' "$1" "$2"; f=$((f+1)); }; opc(){ printf '  ⚪ %s (opcional) → %s\n' "$1" "$2"; }
-command -v ffmpeg >/dev/null && si "ffmpeg $(ffmpeg -version | head -1 | cut -d' ' -f3)" || no ffmpeg "brew install ffmpeg"
-n=$(node -v 2>/dev/null | tr -d v | cut -d. -f1); [ "${n:-0}" -ge 22 ] && si "node $(node -v)" || no "node 22 o más" "brew install node"
-command -v python3 >/dev/null && si python3 || no python3 "brew install python"
-ls ~/.cache/hyperframes/parakeet/parakeet-* >/dev/null 2>&1 && si "Parakeet (transcripción)" || no "Parakeet" "npx hyperframes models install parakeet  (~640 MB, pedir OK)"
+# Revisa que estén las herramientas del flujo en ESTE sistema (macOS, Windows con Git Bash, Linux) y da el comando exacto para
+# instalar cada una. No instala nada: el agente le muestra la lista a la persona y, con su OK, corre los comandos.
+# En Windows se corre desde Git Bash (la terminal que usa Claude Code); los comandos con «powershell -c» van tal cual.
+export LC_ALL=C  # números con punto aunque el sistema esté en español
+export PATH="$HOME/.local/bin:$HOME/bin:$HOME/.bun/bin:$PATH"
+aqui=$(cd "$(dirname "$0")" && pwd); f=0; faltan=()
+case "$(uname -s)" in Darwin) so=macos ;; MINGW*|MSYS*|CYGWIN*) so=windows ;; *) so=linux ;; esac
+# Carpeta para binarios sueltos que ya está en el PATH de esa terminal (Git Bash incluye ~/bin).
+[ $so = windows ] && bin='~/bin' || bin='~/.local/bin'
+si(){ printf '  ✅ %s\n' "$1"; }
+no(){ printf '  ❌ %s\n       → %s\n' "$1" "$2"; f=$((f+1)); faltan+=("$1"); }
+opc(){ printf '  ⚪ %s (opcional)\n       → %s\n' "$1" "$2"; }
+de(){ case $so in macos) echo "$1" ;; windows) echo "$2" ;; *) echo "$3" ;; esac; }
+anda(){ "$@" >/dev/null 2>&1; }
+
+echo "Sistema: $so"
+if [ $so = macos ] && ! command -v brew >/dev/null; then
+  no "Homebrew (para instalar lo demás)" '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+fi
+command -v ffmpeg >/dev/null && si "ffmpeg $(ffmpeg -version | head -1 | cut -d' ' -f3)" \
+  || no ffmpeg "$(de 'brew install ffmpeg' 'winget install -e --id Gyan.FFmpeg   (y abrir una terminal nueva)' 'sudo apt install -y ffmpeg')"
+n=$(node -v 2>/dev/null | tr -d v | cut -d. -f1); [ "${n:-0}" -ge 22 ] && si "node $(node -v)" \
+  || no "node 22 o más" "$(de 'brew install node' 'winget install -e --id OpenJS.NodeJS.LTS   (y abrir una terminal nueva)' 'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs')"
+# En Windows «python3» suele ser un atajo que abre la Microsoft Store: se prueba que ande de verdad.
+if anda python3 -c 'import sys'; then si "python3 $(python3 -c 'import platform;print(platform.python_version())')"
+elif [ $so = windows ] && anda python -c 'import sys'; then
+  no "python3 (está «python» pero no «python3», que usan los scripts)" "mkdir -p ~/bin && printf '#!/bin/sh\nexec python \"\$@\"\n' > ~/bin/python3 && chmod +x ~/bin/python3"
+else no python3 "$(de 'brew install python' 'winget install -e --id Python.Python.3.12   (y abrir una terminal nueva; después volver a chequear)' 'sudo apt install -y python3 python3-venv')"; fi
+ls ~/.cache/hyperframes/parakeet/parakeet-* >/dev/null 2>&1 && si "Parakeet (transcripción)" \
+  || no "Parakeet (transcripción, baja unos 640 MB)" "npx hyperframes models install parakeet"
 m=$(ls -d ~/.claude/skills/media-use ~/.agents/skills/media-use .claude/skills/media-use 2>/dev/null | head -1)
 [ -n "$m" ] && si "skills de HyperFrames ($m)" || no "skills de HyperFrames (media-use con transcript-cut)" "npx skills add heygen-com/hyperframes --full-depth"
-command -v deep-filter >/dev/null || [ -x "$HOME/.local/bin/deep-filter" ] && si "deep-filter (limpiar-voz)" \
-  || no "deep-filter (limpiar-voz)" "bajar el binario deep-filter de github.com/Rikorose/DeepFilterNet/releases a ~/.local/bin/ y chmod +x"
-command -v avconvert >/dev/null && si "avconvert (HDR→SDR del iPhone)" || opc avconvert "solo macOS; en otro sistema pasar el HDR a SDR antes"
-# ionCM Mesa: solo informa, el flujo anda entero por chat sin ella
-if mesa=$("$aqui/mesa.sh"); then
-  printf '  ⚪ ionCM Mesa (opcional): instalada en %s%s\n' "$mesa" "$(command -v bun >/dev/null || echo '; le falta bun: curl -fsSL https://bun.sh/install | bash')"
+df=deep-filter-0.5.6; url=https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6
+command -v deep-filter >/dev/null && si "deep-filter (limpieza de voz)" || no "deep-filter (limpieza de voz)" "$(de \
+  "mkdir -p ~/.local/bin && curl -fsSL $url/$df-\$(uname -m | sed s/arm64/aarch64/)-apple-darwin -o ~/.local/bin/deep-filter && chmod +x ~/.local/bin/deep-filter && xattr -d com.apple.quarantine ~/.local/bin/deep-filter 2>/dev/null; true" \
+  "mkdir -p ~/bin && curl -fsSL $url/$df-x86_64-pc-windows-msvc.exe -o ~/bin/deep-filter.exe" \
+  "mkdir -p ~/.local/bin && curl -fsSL $url/$df-x86_64-unknown-linux-musl -o ~/.local/bin/deep-filter && chmod +x ~/.local/bin/deep-filter")"
+# HDR del iPhone → SDR: en macOS con avconvert (Apple); en los demás, con ffmpeg (necesita el filtro zscale).
+if [ $so = macos ]; then command -v avconvert >/dev/null && si "avconvert (HDR del iPhone → SDR)" || no avconvert "viene con macOS: actualizar el sistema"
+elif command -v ffmpeg >/dev/null; then ffmpeg -hide_banner -filters 2>/dev/null | grep -q zscale && si "ffmpeg con zscale (HDR del iPhone → SDR)" \
+  || no "ffmpeg con zscale (HDR del iPhone → SDR)" "$(de '' 'winget install -e --id Gyan.FFmpeg   (la versión «full» trae zscale)' 'instalar un ffmpeg con libzimg (p. ej. el estático de johnvansickle.com/ffmpeg)')"; fi
+command -v earshot >/dev/null && si "earshot (efectos de sonido)" || opc "earshot (efectos de sonido; sin él, el video va sin efectos)" "$(de \
+  'python3 -m venv ~/.local/share/earshot && ~/.local/share/earshot/bin/pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot" && mkdir -p ~/.local/bin && ln -sf ~/.local/share/earshot/bin/earshot ~/.local/bin/earshot' \
+  'python3 -m venv ~/earshot && ~/earshot/Scripts/pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot" && mkdir -p ~/bin && printf '"'"'#!/bin/sh\nexec ~/earshot/Scripts/earshot "$@"\n'"'"' > ~/bin/earshot && chmod +x ~/bin/earshot' \
+  'python3 -m venv ~/.local/share/earshot && ~/.local/share/earshot/bin/pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot" && mkdir -p ~/.local/bin && ln -sf ~/.local/share/earshot/bin/earshot ~/.local/bin/earshot')"
+# ionCM Mesa: donde la persona revisa cada paso. Hoy corre solo en macOS; en los demás, el flujo va por chat con las mismas paradas.
+if [ $so != macos ]; then printf '  ⚪ ionCM Mesa: por ahora solo macOS; en %s el flujo va por chat con las mismas dos paradas\n' "$so"
+elif mesa=$("$aqui/mesa.sh"); then
+  command -v bun >/dev/null && si "ionCM Mesa ($mesa)" || no "bun (para ionCM Mesa)" "curl -fsSL https://bun.sh/install | bash   (y abrir una terminal nueva)"
 else
-  printf '  ⚪ ionCM Mesa (opcional): no está; no hace falta. Qué es y cómo se instala: https://github.com/marcosguerrini/ioncm-mesa#readme\n'
+  no "ionCM Mesa (donde la persona revisa cada paso)" "$(command -v bun >/dev/null || printf 'curl -fsSL https://bun.sh/install | bash && export PATH="$HOME/.bun/bin:$PATH" && ')git clone -q https://github.com/marcosguerrini/ioncm-mesa ~/ioncm-mesa && (cd ~/ioncm-mesa && bun install)   (en Claude Code también se puede como plugin: /plugin marketplace add marcosguerrini/ioncm-mesa y /plugin install ioncm-mesa@ioncm)"
 fi
-command -v earshot >/dev/null && si "earshot (efectos y oídos)" || opc earshot "ver la skill earshot"
-# Sale con 1 si falta algo: no es un error del flujo, es que hay que instalar
+
 [ $f -eq 0 ] && { echo 'Está todo lo necesario.'; exit 0; }
-[ $f -eq 1 ] && q="Falta 1 herramienta" || q="Faltan $f herramientas"
-echo "$q: no es un error, instalalas con los comandos de arriba (con OK de la persona)."
+printf "Faltan %s: " "$f"; printf "%s; " "${faltan[@]}" | sed "s/; $/\n/"
+echo "No es un error: mostrale esta lista a la persona, preguntale una vez si instalás todo y, con su OK, corré los comandos de arriba en orden y volvé a chequear."
 exit 1

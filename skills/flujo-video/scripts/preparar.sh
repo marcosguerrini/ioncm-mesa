@@ -13,8 +13,14 @@ for toma in "$@"; do
   trc=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_transfer -of default=nw=1:nk=1 "$toma" | head -1)
   v=$toma
   if [[ "$trc" == arib-std-b67 || "$trc" == smpte2084 ]]; then
-    command -v avconvert >/dev/null || { echo "$toma es HDR y no hay avconvert (solo macOS): pasala a SDR antes" >&2; exit 1; }
-    v="$tmp/sdr$i.mov"; avconvert -s "$toma" -o "$v" -p PresetHighestQuality --replace >/dev/null 2>&1  # tone-mapping de Apple
+    v="$tmp/sdr$i.mov"
+    if command -v avconvert >/dev/null && [ -z "${HDR_CON_FFMPEG:-}" ]; then
+      avconvert -s "$toma" -o "$v" -p PresetHighestQuality --replace >/dev/null 2>&1  # tone-mapping de Apple (macOS)
+    else  # Windows y Linux: tone-mapping con ffmpeg (necesita zscale; chequear.sh lo revisa)
+      ffmpeg -hide_banner -filters 2>/dev/null | grep -q zscale || { echo "$toma es HDR y este ffmpeg no tiene zscale: instalá uno que lo traiga (chequear.sh dice cuál)" >&2; exit 1; }
+      ffmpeg -v error -y -i "$toma" -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p" \
+        -c:v libx264 -crf 12 -preset fast -c:a copy "$v"
+    fi
   fi
   a=$v
   d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$v")

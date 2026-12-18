@@ -10,7 +10,7 @@ awk -v r="$r" 'BEGIN{exit !(r ~ /^(0|1|0?\.[0-9]+|1\.0*)$/)}' || { echo "retoque
 [ "$ent" != "$sal" ] || { echo "la salida no puede pisar el original" >&2; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 ffmpeg -v error -i "$ent" -vn -ac 1 -ar 48000 -c:a pcm_s16le "$tmp/voz.wav"
-"${DEEP_FILTER:-$(command -v deep-filter || echo "$HOME/.local/bin/deep-filter")}" -D -a "$tope" -o "$tmp/limpia" "$tmp/voz.wav" >/dev/null
+"${DEEP_FILTER:-$(command -v deep-filter || ls "$HOME/.local/bin/deep-filter" "$HOME/bin/deep-filter.exe" 2>/dev/null | head -1)}" -D -a "$tope" -o "$tmp/limpia" "$tmp/voz.wav" >/dev/null
 # menos retumbe, más claridad, volumen parejo, eses suaves
 # el retoque escala ecualización, compresión y eses (0 = sin pulir, 1 = lo de siempre); highpass y −20 LUFS van igual
 pulido=$(awk -v r="$r" 'BEGIN{printf "highpass=f=80,equalizer=f=280:t=q:w=1:g=%g,equalizer=f=3200:t=q:w=0.9:g=%g,highshelf=f=9000:g=%g,acompressor=threshold=-24dB:ratio=%g:attack=8:release=140:makeup=1,deesser=i=%g", -2*r, 2.5*r, 2*r, 1+1.5*r, 0.25*r}')

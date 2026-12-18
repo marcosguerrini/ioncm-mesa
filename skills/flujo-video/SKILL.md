@@ -1,6 +1,6 @@
 ---
 name: flujo-video
-description: Flujo de trabajo para producir videos cortos (Reels, TikTok, Shorts, historias) de cualquier marca con HyperFrames, de las tomas crudas al MP4 revisado - preparar tomas (HDR a SDR, voz limpia), transcribir palabra por palabra con Parakeet, cortar por texto (versión radio), verificar el corte, gráficos y subtítulos atados a las palabras, efectos y música, vista previa, render parcial y control final. También analiza videos de referencia. Usala siempre que haya que editar, cortar, subtitular, ponerle música o revisar un video, o hacer uno con tomas grabadas o solo con gráficos, para la marca que sea. La estética no está acá - sale del sistema de diseño de la marca.
+description: Flujo de trabajo por paradas (nunca de una) para producir videos cortos (Reels, TikTok, Shorts, historias) de cualquier marca con HyperFrames, de las tomas crudas al MP4 revisado - preparar tomas (HDR a SDR, voz limpia), transcribir palabra por palabra con Parakeet, cortar por texto (versión radio), verificar el corte, gráficos y subtítulos atados a las palabras, efectos y música, vista previa, render parcial y control final. El agente hace el trabajo inicial y PARA: la persona revisa y aprueba cada paso en ionCM Mesa (o por chat si no la quiere) antes de los gráficos, y ve la vista previa antes del render. También analiza videos de referencia. Usala siempre que haya que editar, cortar, subtitular, ponerle música o revisar un video, o hacer uno con tomas grabadas o solo con gráficos, para la marca que sea. La estética no está acá - sale del sistema de diseño de la marca.
 ---
 
 # Flujo de video: de las tomas al MP4 revisado
@@ -9,15 +9,31 @@ Esta skill es **el cómo**, igual para todas las marcas. **El qué** (colores, l
 
 Sintaxis y comandos de HyperFrames: skills `hyperframes` y `hyperframes-cli`. Efectos de sonido: skill `earshot`.
 
-## Antes de empezar
-`scripts/chequear.sh` revisa ffmpeg, node 22+, Parakeet, las skills de HyperFrames (`transcript-cut`), deep-filter y earshot, y dice cómo instalar lo que falte. **Instalar solo con OK** de la persona (Parakeet baja unos 640 MB). Si sale con código 1 es que **falta instalar algo**, no que falló: la última línea dice cuántas faltan. También dice si está ionCM Mesa, que es opcional (ver «Con ionCM Mesa»).
+## Antes de empezar (la primera vez y cada vez que algo falle)
+1. **Primero preguntá en qué sistema trabaja la persona**: macOS, Windows (con qué terminal: PowerShell, Git Bash) o Linux. **No supongas una Mac.** Todo lo que digas y corras sale de esa respuesta.
+2. **Corré `bash $S/chequear.sh`** (en Windows, desde Git Bash, que es la terminal que usa Claude Code; si solo tenés PowerShell, `& "C:\Program Files\Git\bin\bash.exe" -lc "bash ~/.claude/skills/flujo-video/scripts/chequear.sh"`). Detecta el sistema, marca lo que falta y da **el comando exacto para ese sistema**. Si sale con código 1 es que falta instalar algo, no que falló.
+3. **Mostrale la lista entera y preguntale una sola vez**: «¿Instalo todo lo que falta?» (Parakeet baja unos 640 MB). **Con su OK, corré los comandos en el orden en que aparecen** y volvé a chequear hasta que diga «Está todo lo necesario». Si un comando pide abrir una terminal nueva o la contraseña, decíselo y esperá. Sin OK no instales nada.
+4. **Windows:** los scripts son de bash y corren en Git Bash. `chequear.sh` arma el atajo `python3` si solo está `python`, y pone deep-filter en `~/bin`. El HDR del iPhone se pasa a SDR con ffmpeg (sin avconvert); ionCM Mesa hoy corre solo en macOS, así que el flujo va por chat con las dos paradas, y la vista previa la abrís vos en su navegador.
+
+## Cómo se trabaja (leelo antes de tocar una toma)
+**Nunca hagas el video de una.** Este flujo existe para que la persona decida en cada paso: vos hacés el trabajo inicial, lo dejás propuesto con sus motivos y **parás**. Entregar un video ya editado, con gráficos o renderizado, sin que la persona haya aprobado el corte y visto la vista previa, es hacerlo mal aunque el video quede bien.
+
+1. **Hacé primero «Antes de empezar»** (sistema, herramientas). Después **mirá si está ionCM Mesa** (`$S/mesa.sh`, ver «Con ionCM Mesa»). La Mesa es donde la persona revisa cada paso mirando el video. Hoy corre solo en **macOS**: en Windows y Linux el flujo va por chat con las mismas paradas.
+   - **Está:** es el camino. No preguntes «¿Mesa o chat?»: hacé el trabajo inicial y abrila.
+   - **No está (macOS):** ya salió en la lista de «Antes de empezar»: instalala con lo demás (con su OK). Si no la quiere, seguí por chat con las mismas paradas.
+2. **Trabajo inicial, sin pedir permiso para cada cosa:** preparar las tomas, limpiar la voz, transcribir y proponer los cortes (y el color, con la Mesa), cada uno con sus motivos. **Ni gráficos, ni subtítulos, ni música, ni render.**
+3. 🛑 **Parada 1, el corte.** Con la Mesa: la persona recorre Tomas, Audio, Transcripción, Cortes y Color, acepta o retoca, y toca «Pasar a HyperFrames»; esperá a que te avise. Por chat: mostrás `radio.mp4` y esperás su OK.
+4. **Recién ahí, gráficos, subtítulos y sonido** en HyperFrames, sobre el corte aprobado, sin volver a cortar ni a colorear.
+5. 🛑 **Parada 2, la vista previa.** La persona mira cómo va en la vista previa (con la Mesa, el botón «Abrir la vista previa»; si no, abrila vos en su navegador) y pide ajustes. Los ajustes se muestran con renders parciales de borrador.
+6. **Render final solo con su OK a la vista previa.** Nunca antes, tampoco «para que lo vea».
+
+Si te piden «hacelo todo», igual parás en las dos paradas: explicá que el flujo es así para que el video salga como la persona quiere, y que cada parada es un minuto.
 
 ## Reglas
 1. **Cada paso deja un archivo** en `trabajo/` (tomas, transcripción, cortes, versión radio). Si algo sale mal se rehace ese paso, no todo.
 2. **Primero se cierra el corte, después van los gráficos.** Si el corte cambia con los gráficos puestos, todo lo de encima se desfasa.
 3. **Los tiempos salen de las palabras**, nunca escritos a ojo: cada título, efecto y pase se ata a una palabra de la transcripción del corte final.
-4. **Por chat es el camino por defecto.** Todo el flujo se hace conversando; la Mesa (abajo) es una ayuda opcional para revisar mirando el video.
-5. **Dos OK de la persona:** la versión radio (paso 3) y la vista previa (paso 7). Sin el segundo OK no hay render final, tampoco después de ajustes chicos.
+4. **Dos paradas con OK de la persona** (ver «Cómo se trabaja»): el corte (con la Mesa, cuando toca «Pasar a HyperFrames»; por chat, la versión radio del paso 3) y la vista previa (paso 7). Sin el primero no hay gráficos; sin el segundo no hay render final, tampoco después de ajustes chicos.
 
 ## Carpeta del video
 ```
@@ -35,7 +51,7 @@ Los scripts están en `scripts/` de esta skill (`S=<ruta de la skill>/scripts`).
 
 **2. Transcribir.** `$S/transcribir.sh trabajo/tomas.mp4 trabajo/tomas.json [correcciones.json]` usa Parakeet (local, ~3 s por cada 30 s de audio, detecta el idioma solo). `correcciones.json` es la lista de nombres que la marca escribe distinto de como suena (`{"Kafe Norte": "Café Norte", "Ñoki Bar": "Ñoqui Bar"}`). Si la marca vive en ionCM, es su `name_fixes` (de `get_brand_context` task `video`, o bajado de la sección Video como `correcciones.json`); cada error nuevo se suma con `save_name_fixes`.
 
-**3. Versión radio.** `$S/palabras.py texto trabajo/tomas.json` muestra las palabras numeradas con sus tiempos y las pausas. Elegir qué queda: la última toma buena de cada frase, sin arranques en falso, repeticiones, muletillas, voces fuera de cámara ni silencios largos. Escribir los tramos que quedan en `trabajo/cortes.txt` (`2.35-18.24,18.96-26.6`), cada borde en una pausa (unas décimas antes de la primera palabra y después de la última), con una línea de motivo por corte. Después `$S/cortar.sh trabajo/tomas.mp4 trabajo/tomas.json "$(head -1 trabajo/cortes.txt)" trabajo/radio.mp4`. **Mostrar `radio.mp4` y esperar el OK** antes de seguir.
+**3. Versión radio.** `$S/palabras.py texto trabajo/tomas.json` muestra las palabras numeradas con sus tiempos y las pausas. Elegir qué queda: la última toma buena de cada frase, sin arranques en falso, repeticiones, muletillas, voces fuera de cámara ni silencios largos. Escribir los tramos que quedan en `trabajo/cortes.txt` (`2.35-18.24,18.96-26.6`), cada borde en una pausa (unas décimas antes de la primera palabra y después de la última), con una línea de motivo por corte. Después `$S/cortar.sh trabajo/tomas.mp4 trabajo/tomas.json "$(head -1 trabajo/cortes.txt)" trabajo/radio.mp4`. 🛑 **Mostrar `radio.mp4` y PARAR hasta el OK** (con la Mesa, este paso y el 4 se revisan ahí: no sigas hasta que avise que tocó «Pasar a HyperFrames»).
 
 **4. Verificar el corte.** `$S/transcribir.sh trabajo/radio.mp4 trabajo/radio.json [correcciones.json]` y `$S/palabras.py verificar trabajo/tomas.json "<tramos>" trabajo/radio.json`. Una ❌ es una palabra perdida o pegada junto a un corte: mover ese borde y repetir 3 y 4. Un aviso de «palabra partida por un corte que se oye» es una palabra que el borde corta al medio pero se escucha entera: escuchar ese borde y seguir si suena bien. Las «variaciones» lejos de los cortes son la transcripción dudando con habla rápida: escuchar solo si cambian el sentido. **`radio.json` es la transcripción oficial**: de ahí salen los subtítulos y los tiempos de todo lo demás.
 
@@ -47,26 +63,26 @@ Los scripts están en `scripts/` de esta skill (`S=<ruta de la skill>/scripts`).
 
 **6. Sonido.** Efectos con earshot (`earshot make --spec audio/sfx.json …`), cada uno con `data-start` calculado desde `B`. Música debajo de la voz: el ducking lo declara `audio-duck.mjs` de la skill `media-use` (la música baja sola cuando se habla). Volúmenes y estilo: los de la marca. Un video ya terminado que solo necesita música: `$S/mezclar_musica.sh`.
 
-**7. Vista previa y render.** `npx hyperframes lint` → `check` → `snapshot --at` en cada título, corte y transición (mirar las imágenes: zona segura, textos cortados, cosas que se funden con el fondo) → `preview` para la persona: **abrila vos en su navegador, a la vista** (que no tenga que buscar el link). Correcciones: renderizar **solo el tramo que cambió** para mostrarlo (`render -q draft --start 12 --end 18 -o renders/tramo.mp4`, unos segundos). Con el OK final, render completo en `delivery` (y `--sdr` si alguna toma vino en HDR).
+**7. Vista previa y render.** `npx hyperframes lint` → `check` → `snapshot --at` en cada título, corte y transición (mirar las imágenes: zona segura, textos cortados, cosas que se funden con el fondo) → `preview` para la persona: **abrila vos en su navegador, a la vista** (que no tenga que buscar el link). Correcciones: renderizar **solo el tramo que cambió** para mostrarlo (`render -q draft --start 12 --end 18 -o renders/tramo.mp4`, unos segundos). 🛑 **Con el OK de la persona a la vista previa (y recién ahí)**, render completo en `delivery` (y `--sdr` si alguna toma vino en HDR).
 
 **8. Control final.** `$S/qa_video.sh renders/final.mp4` (medidas, códecs, sonoridad, silencios, faststart). Escucharlo con `earshot timeline` y mirarlo entero: `$S/analizar_referencia.sh renders/final.mp4` arma hojas de cuadros cada 0,5 s. Pasar el control de la marca antes de entregar.
 
-## Con ionCM Mesa (opcional)
+## Con ionCM Mesa (el camino recomendado)
 [ionCM Mesa](https://github.com/marcosguerrini/ioncm-mesa#readme) es una mesa de edición visual y local (escucha solo en `127.0.0.1`) que va entre las tomas crudas y HyperFrames: vos hacés el trabajo inicial y dejás tu propuesta con los motivos de cada paso, y la persona la revisa y la retoca mirando el video en vez de corregir prompt a prompt. Pasos: 1 Tomas, 2 Audio (con A/B), 3 Transcripción, 4 Cortes (1.ª aprobación: la versión radio), 5 Color y 6 Pasar a HyperFrames (2.ª aprobación: la vista previa). Los archivos de `trabajo/` son la fuente de verdad: el chat y la Mesa ven lo mismo.
 
-**Es opcional. El flujo de arriba, por chat, es el camino por defecto y anda entero sin ella.**
 - `$S/mesa.sh` imprime dónde está instalada (o sale con 1 si no está).
-- **Si está instalada:** después del trabajo inicial, ofrecela una vez: «¿Querés revisarlo en la Mesa o seguimos por chat?». Respetá lo que elija la persona y no se la vuelvas a ofrecer en ese video. Nunca la exijas.
-- **Si no está:** como mucho mencionala una vez (qué es, con el link de arriba) y seguí por chat. **No la instales sin OK.**
-- **Cómo se instala:** en Claude Code, como plugin (`/plugin marketplace add marcosguerrini/ioncm-mesa` y `/plugin install ioncm-mesa@ioncm`); con otro agente (Codex, Cursor, etc.), seguí el README del repo. Necesita Bun.
+- **Si está instalada, se usa:** después del trabajo inicial, abrila (sin preguntar «¿Mesa o chat?»). Si la persona pide expresamente seguir por chat, se sigue por chat con las mismas paradas.
+- **Si no está:** antes de empezar, ofrecé instalarla y explicá para qué sirve. **No la instales sin OK.** Si no la quiere, el flujo sigue por chat con las dos paradas.
+- **Cómo se instala (solo macOS):** el comando que da `chequear.sh` (Bun, el repo en `~/ioncm-mesa` y `bun install`) sirve para cualquier agente; en Claude Code también como plugin (`/plugin marketplace add marcosguerrini/ioncm-mesa` y `/plugin install ioncm-mesa@ioncm`, los escribe la persona). Detalle en el README del repo.
 
-Si la persona elige la Mesa (`M=$($S/mesa.sh)`):
+Con la Mesa (`M=$($S/mesa.sh)`):
 
-0. **La primera vez:** `bun install` en `$M` (pedir OK) y `~/.config/ioncm-mesa/marcas.json` armado a partir de `$M/marcas.example.json`, con la plantilla de HyperFrames y las correcciones de cada marca (en ionCM, su `name_fixes`).
+0. **La primera vez:** `bun install` en `$M` si no se hizo (pedir OK) y `~/.config/ioncm-mesa/marcas.json` armado a partir de `$M/marcas.example.json`, con la plantilla de HyperFrames y las correcciones de cada marca (en ionCM, su `name_fixes`).
 1. **Trabajo inicial, como siempre:** carpeta del video (`crudos/` intacto, `trabajo/`), pasos 1 y 2 (preparar, limpiar la voz, transcribir) y la propuesta de cortes en `trabajo/cortes.txt` con una línea de motivo por corte (`sale a-b: motivo`). Tu propuesta y tus motivos de cada paso van en `trabajo/pasos.json` (`{"version":1,"pasos":{"<id>":{"estado":"propuesto","propuesta":"…","motivos":["…"]}}}`; ids `tomas`, `audio`, `transcripcion`, `cortes`, `color`, `hyperframes`; esquema en `$M/server/pasos.ts`).
-2. **Una sola Mesa por carpeta de video.** Antes de abrirla, mirá si hay otra en el puerto: `curl -s 127.0.0.1:4848/api/proyecto` dice de qué `carpeta` es. Si es de esta carpeta, usá esa; si es de otra, **no la cierres sin preguntar** (puede ser otra sesión trabajando: dos sesiones con la regla «cerrá la otra» se pisan una a la otra) y abrí esta en otro puerto con `MESA_PORT`. Abrir: `bun run --cwd "$M" mesa <carpeta del video> --marca <marca>` (la marca, una de `marcas.json`); se abre sola en el navegador. Decile a la persona que la recorra del paso 1 al 5.
-3. **Mientras trabaja en la Mesa, no reescribas archivos de `trabajo/` por tu cuenta.** Si te pide un cambio por chat, escribilo: la Mesa lo muestra al instante.
-4. **Cuando avise que tocó «Pasar a HyperFrames»,** mirá `trabajo/pasos.json` para confirmar el estado y seguí en `<carpeta>/reel/`. Ahí ya están el video final (cortado, limpio y con color) en `assets/clips/voz.mp4`, la transcripción oficial en `assets/transcript.json` (de ahí salen los tiempos de todo) y `build.py` armado. Hacé gráficos, títulos y sonido como siempre (pasos 5 y 6), **sin volver a cortar ni a colorear**.
+2. **Una sola Mesa por carpeta de video.** Antes de abrirla, mirá si hay otra en el puerto: `curl -s 127.0.0.1:4848/api/proyecto` dice de qué `carpeta` es. Si es de esta carpeta, usá esa; si es de otra, **no la cierres sin preguntar** (puede ser otra sesión trabajando: dos sesiones con la regla «cerrá la otra» se pisan una a la otra) y abrí esta en otro puerto con `MESA_PORT`. Abrir: `bun run --cwd "$M" mesa <carpeta del video> --marca <marca>` (la marca, una de `marcas.json`; no hace falta si el video ya tiene una guardada en `trabajo/pasos.json`, campo `marca`); se abre sola en el navegador. Decile a la persona que la recorra del paso 1 al 5.
+   **Con la Mesa abierta la persona puede pasar a otro video** desde el nombre del proyecto: antes de leer o escribir en `trabajo/`, volvé a mirar con `curl -s 127.0.0.1:4848/api/proyecto` qué `carpeta` tiene abierta ahora.
+3. **Mientras trabaja en la Mesa, no reescribas archivos de `trabajo/` por tu cuenta.** Si te pide un cambio por chat, escribilo: la Mesa lo muestra al instante. Lo que deja la persona no se borra ni se pisa: sus **notas en Cortes** (`pasos.cortes.valores.notas`, `[{t, texto}]` con `t` en segundos de `tomas.mp4`: leelas, son pedidos para vos) y la **corrección de color por toma** (`pasos.color.valores.tomas` y los archivos `color-N.cube`, además de `color.cube`).
+4. **Cuando avise que tocó «Pasar a HyperFrames»,** mirá `trabajo/pasos.json` para confirmar el estado y seguí en `<carpeta>/reel/`. Las notas de Cortes que quedaron dentro del corte vienen en `pasos.hyperframes.valores.notas_reel`, ya en el tiempo del reel: tenelas en cuenta para los gráficos. Ahí ya están el video final (cortado, limpio y con color) en `assets/clips/voz.mp4`, la transcripción oficial en `assets/transcript.json` (de ahí salen los tiempos de todo) y `build.py` armado. Hacé gráficos, títulos y sonido como siempre (pasos 5 y 6), **sin volver a cortar ni a colorear**.
 5. **Vista previa:** abrila vos en su navegador (o con el botón «Abrir la vista previa» de la Mesa) y que dé el OK en el paso 6. Recién con ese OK, render final (pasos 7 y 8).
 
 Si cambia algo del corte o del color después de los gráficos, que lo haga en la Mesa y toque «Pasarlo de nuevo»: se actualizan la voz y la transcripción, y lo que armaste por chat queda. Revisá que los tiempos de los gráficos sigan cayendo en sus palabras.

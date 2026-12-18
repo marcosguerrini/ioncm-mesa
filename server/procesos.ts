@@ -1,4 +1,24 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+
+export const WIN = process.platform === "win32";
+// En Windows «bash» del PATH suele ser el de WSL (otro sistema de archivos): se busca el de Git for Windows.
+const BASH = process.env.MESA_BASH ?? ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"].find(existsSync) ?? "bash";
+
+/** Adapta un comando al sistema: `env A=1 cmd` pasa a variables de entorno (Windows no tiene `env`), y en Windows los scripts
+ *  de la skill (sin shebang que valga) van por bash y python3 es python. */
+export function paraEsteSistema(cmd: string[], win = WIN): { cmd: string[]; env?: NodeJS.ProcessEnv } {
+  let env: NodeJS.ProcessEnv | undefined;
+  if (cmd[0] === "env") {
+    env = { ...process.env };
+    cmd = cmd.slice(1);
+    while (/^\w+=/.test(cmd[0] ?? "")) { const [k, ...v] = cmd.shift()!.split("="); env[k] = v.join("="); }
+  }
+  // cortar.sh, limpiar-voz…; con C:/… en vez de C:\… porque dirname y basename de bash solo parten en «/».
+  if (win && /[\\/][^\\/.]+(\.sh)?$/.test(cmd[0])) cmd = [BASH, ...cmd.map((a) => a.replaceAll("\\", "/"))];
+  if (win && cmd[0] === "python3") cmd = ["python", ...cmd.slice(1)];
+  return { cmd, env };
+}
 
 /** Un proceso largo por vez (cortar, transcribir…), con sus etapas a la vista y cancelable. */
 export type Trabajo = {
@@ -15,12 +35,14 @@ export const trabajo = () => actual;
 
 class Cancelado extends Error {}
 
-/** Corre un comando (lista de argumentos, sin shell) en su propio grupo de procesos. Devuelve la salida estándar;
+/** Corre un comando (lista de argumentos, sin shell) en su propio grupo de procesos (en Unix). Devuelve la salida estándar;
  *  un código de salida que no esté en `ok` es un error con las últimas líneas de la salida de error. */
 function correr(t: Trabajo, cmd: string[], cwd: string, ok = [0]): Promise<string> {
   return new Promise((listo, mal) => {
     if (t.estado === "cancelado") return mal(new Cancelado());
-    const p = (hijo = spawn(cmd[0], cmd.slice(1), { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] }));
+    const c = paraEsteSistema(cmd);
+    // detached en Windows abriría una consola aparte; ahí los hijos se cortan con taskkill /T.
+    const p = (hijo = spawn(c.cmd[0], c.cmd.slice(1), { cwd, env: c.env, detached: !WIN, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
     let sal = "", err = "";
     const linea = (txt: string) => {
       const u = txt.trim().split("\n").at(-1)?.trim();
@@ -57,7 +79,10 @@ export function empezar(paso: string, etapas: string[], cwd: string, fn: (etapa:
 export function cancelar() {
   if (actual?.estado !== "corriendo") return false;
   actual.estado = "cancelado";
-  if (hijo?.pid) try { process.kill(-hijo.pid, "SIGTERM"); } catch { /* ya terminó */ }
+  if (hijo?.pid) try {
+    if (WIN) spawn("taskkill", ["/pid", String(hijo.pid), "/T", "/F"], { windowsHide: true }).on("error", () => {});
+    else process.kill(-hijo.pid, "SIGTERM");
+  } catch { /* ya terminó */ }
   avisar();
   return true;
 }
