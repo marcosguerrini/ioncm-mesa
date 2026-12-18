@@ -70,6 +70,18 @@ export type Proyecto = ReturnType<typeof leerPasos> & { nombre: string; carpeta:
 
 /** La Mesa anota en pasos.json: cambia el estado (y los valores) de un paso y suma una línea a «cambios» si dice `que`. Si el paso
  *  quedó «cambiado» (o rehízo su archivo: `siguientes`), los siguientes que ya tenían algo pasan a «desactualizado». Conserva todo lo que no toca. */
+/** La marca del video, guardada en su pasos.json: así cada proyecto se abre con la suya. */
+export function marcaGuardada(raiz: string): string | undefined {
+  const p = join(raiz, "trabajo", "pasos.json");
+  try { const m = existsSync(p) && JSON.parse(readFileSync(p, "utf8")).marca; return typeof m === "string" ? m : undefined; } catch { return undefined; }
+}
+export function guardarMarca(raiz: string, marca: string) {
+  const p = ruta(raiz, "trabajo/pasos.json", { escribir: true });
+  const datos = existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { version: 1 };
+  Archivo.parse(datos); // roto: no se pisa
+  escribirArchivo(raiz, "trabajo/pasos.json", JSON.stringify({ ...datos, marca }, null, 1) + "\n");
+}
+
 export function anotarPaso(raiz: string, id: string, { estado, valores, que, siguientes = estado === "cambiado" }: { estado?: Estado; valores?: Record<string, unknown>; que?: string; siguientes?: boolean }) {
   const p = ruta(raiz, "trabajo/pasos.json", { escribir: true });
   // Si pasos.json existe pero está roto no se pisa: se pierde lo que escribió Claude.

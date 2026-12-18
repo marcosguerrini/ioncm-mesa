@@ -2,6 +2,7 @@
   "mimarca": {
     "nombre": "Mi Marca",
     "plantilla": "~/ruta/a/la/plantilla-hyperframes-de-la-marca",
-    "correcciones": "~/ruta/a/la/plantilla-hyperframes-de-la-marca/correcciones.json"
+    "correcciones": "~/ruta/a/la/plantilla-hyperframes-de-la-marca/correcciones.json",
+    "videos": "~/ruta/a/la/carpeta-con-los-videos-de-la-marca"
   }
 }

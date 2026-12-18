@@ -4,10 +4,10 @@ import { serveStatic } from "hono/bun";
 import { parseArgs } from "node:util";
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
 import { z } from "zod";
 import { abrirCarpeta, escribirArchivo, Prohibido, reemplazar, ruta } from "./archivos";
-import { anotarPaso, leerPasos, textoZod, type Proyecto } from "./pasos";
+import { anotarPaso, guardarMarca, leerPasos, marcaGuardada, textoZod, type Proyecto } from "./pasos";
 import { aRadio, duracion, linea1, masRuido, minutos } from "../web/src/tramos";
 import { aCube, hornear, igualadas, LOOKS, MAX_TOMAS, N, RANGOS } from "../web/src/lut";
 import { ArchivoMal, Cortes, escribirCortes, leerCortes } from "./cortes";
@@ -16,13 +16,13 @@ import { contenido, filtroColor } from "./hyperframes";
 import { avisos, cancelar, empezar, trabajo as proceso } from "./procesos";
 
 const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true, options: { marca: { type: "string" } } });
-if (positionals.length !== 1 || !values.marca) {
-  console.error("Uso: bun run mesa <carpeta-del-video> --marca <marca de marcas.json>");
+if (positionals.length > 1) {
+  console.error("Uso: bun run mesa [<carpeta-del-video>] [--marca <marca de marcas.json>]  (sin carpeta, abre el último proyecto)");
   process.exit(2);
 }
-const raiz = abrirCarpeta(positionals[0]);
 const casa = (p: string) => p.replace(/^~(?=\/)/, homedir());
-const Marca = z.object({ nombre: z.string(), plantilla: z.string().transform(casa), correcciones: z.string().transform(casa) });
+// `videos` (opcional): la carpeta donde están los videos de la marca, para elegirlos desde la Mesa.
+const Marca = z.object({ nombre: z.string(), plantilla: z.string().transform(casa), correcciones: z.string().transform(casa), videos: z.string().transform(casa).optional() });
 // La configuración de cada persona vive fuera del repo (el plugin se reemplaza al actualizarse): marcas.json y ultimo-audio.json.
 const CONFIG = casa(process.env.MESA_CONFIG ?? "~/.config/ioncm-mesa");
 const MARCAS = join(CONFIG, "marcas.json");
@@ -31,12 +31,44 @@ if (!existsSync(MARCAS)) {
   process.exit(2);
 }
 const marcas = z.record(z.string(), Marca).parse(JSON.parse(readFileSync(MARCAS, "utf8")));
-const marca = marcas[values.marca];
-if (!marca) {
-  console.error(`No conozco la marca «${values.marca}». Marcas en marcas.json: ${Object.keys(marcas).join(", ")}`);
-  process.exit(2);
+
+// ——— El proyecto abierto. Se cambia desde la página (solo a carpetas de las listas de abajo) o al arrancar. ———
+let raiz!: string;
+let marca!: z.infer<typeof Marca>;
+// Los proyectos abiertos hace poco, el último primero, con su marca. Es de la Mesa, no del video: vive junto a marcas.json.
+const PROYECTOS = join(CONFIG, "proyectos.json");
+const Reciente = z.object({ carpeta: z.string(), marca: z.string() });
+const recientes = () => {
+  const r = existsSync(PROYECTOS) && z.array(Reciente).safeParse(JSON.parse(readFileSync(PROYECTOS, "utf8")));
+  return r && r.success ? r.data : [];
+};
+/** Las carpetas que la página puede abrir: las recientes y las de `videos` de cada marca. Nunca una ruta escrita en la página. */
+function elegibles() {
+  const vistos = new Set<string>(), lista: { carpeta: string; marca: string; reciente: boolean }[] = [];
+  const sumar = (dir: string, m: string, reciente: boolean) => {
+    const carpeta = existsSync(dir) ? realpathSync.native(dir) : ""; // la misma ruta que guarda abrirProyecto
+    if (carpeta && !vistos.has(carpeta) && marcas[m]) { vistos.add(carpeta); lista.push({ carpeta, marca: m, reciente }); }
+  };
+  for (const r of recientes()) sumar(r.carpeta, r.marca, true);
+  for (const [id, m] of Object.entries(marcas))
+    if (m.videos && existsSync(m.videos))
+      for (const d of readdirSync(m.videos, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".")).sort((a, b) => a.name.localeCompare(b.name)))
+        sumar(join(m.videos, d.name), id, false);
+  return lista;
 }
-mkdirSync(join(raiz, "trabajo"), { recursive: true });
+/** Abre una carpeta: su marca es la pedida, la que quedó en su pasos.json o la de la última vez. Lanza un Error explicado. */
+function abrirProyecto(carpeta: string, pedida?: string) {
+  const r = abrirCarpeta(carpeta);
+  const id = pedida ?? marcaGuardada(r) ?? recientes().find((x) => x.carpeta === r)?.marca;
+  if (!id) throw new Error(`¿De qué marca es ${basename(r)}? Abrila con --marca (marcas en marcas.json: ${Object.keys(marcas).join(", ")})`);
+  if (!marcas[id]) throw new Error(`No conozco la marca «${id}». Marcas en marcas.json: ${Object.keys(marcas).join(", ")}`);
+  mkdirSync(join(r, "trabajo"), { recursive: true });
+  if (marcaGuardada(r) !== id) guardarMarca(r, id);
+  [raiz, marca] = [r, marcas[id]];
+  mkdirSync(CONFIG, { recursive: true });
+  reemplazar(PROYECTOS, JSON.stringify([{ carpeta: r, marca: id }, ...recientes().filter((x) => x.carpeta !== r)].slice(0, 20), null, 1) + "\n");
+  vigilar();
+}
 
 const PUERTO = Number(process.env.MESA_PORT ?? 4848);
 const DEV = !!process.env.MESA_DEV; // con Vite en 5199 delante (bun run dev)
@@ -514,8 +546,37 @@ const avisar = () => {
   espera = setTimeout(() => oyentes.forEach((o) => o()), 150);
 };
 // .mesa/ es de la Mesa (temporales, cuadros, onda): no cambia nada que se vea, y un render lo escribe sin parar.
-if (existsSync(join(raiz, "crudos"))) watch(join(raiz, "crudos"), avisar); // una toma nueva aparece sola en el Paso 1
-watch(join(raiz, "trabajo"), { recursive: true }, (_, n) => { if (!n?.startsWith(".mesa")) avisar(); }).on("error", (e) => console.error(`dejé de vigilar trabajo/: ${e.message}`));
+let vigias: FSWatcher[] = [];
+function vigilar() {
+  vigias.forEach((v) => v.close());
+  vigias = [watch(join(raiz, "trabajo"), { recursive: true }, (_, n) => { if (!n?.startsWith(".mesa")) avisar(); }).on("error", (e) => console.error(`dejé de vigilar trabajo/: ${e.message}`))];
+  if (existsSync(join(raiz, "crudos"))) vigias.push(watch(join(raiz, "crudos"), avisar)); // una toma nueva aparece sola en el Paso 1
+}
+
+// Cambiar de proyecto. Con un proceso largo corriendo no: escribe en la carpeta del proyecto de ahora.
+const Item = (e: ReturnType<typeof elegibles>[number]) => {
+  const { pasos } = leerPasos(e.carpeta);
+  return { carpeta: e.carpeta, nombre: basename(e.carpeta), marca: marcas[e.marca].nombre, reciente: e.reciente, actual: e.carpeta === raiz, pasos: pasos.map((p) => ({ nombre: p.nombre, estado: p.estado })) };
+};
+app.get("/api/proyectos", (c) => c.json({ proyectos: elegibles().map(Item), conVideos: Object.values(marcas).some((m) => m.videos) }));
+const elegible = (carpeta: string) => elegibles().find((e) => e.carpeta === carpeta);
+app.get("/api/proyectos/foto", (c) => {
+  const e = elegible(c.req.query("carpeta") ?? "");
+  const dir = e && join(e.carpeta, "trabajo/.mesa/cuadros");
+  const png = dir && existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".png")).sort()[0] : undefined;
+  return png ? new Response(Bun.file(ruta(e!.carpeta, `trabajo/.mesa/cuadros/${png}`)), { headers: { "Cache-Control": "no-cache" } }) : c.body(null, 404);
+});
+app.post("/api/proyectos/abrir", async (c) => {
+  const { carpeta } = z.object({ carpeta: z.string() }).parse(await c.req.json());
+  const e = elegible(carpeta);
+  if (!e) return c.json({ error: "esa carpeta no está en la lista" }, 403);
+  if (proceso()?.estado === "corriendo") return c.json({ error: "hay un proceso corriendo en este proyecto: cancelalo o esperá a que termine" }, 409);
+  try { abrirProyecto(e.carpeta, e.marca); } catch (x) { return c.json({ error: (x as Error).message }, 409); }
+  prueba = undefined; // el A/B era del otro proyecto
+  console.log(`ionCM Mesa · ${basename(raiz)} (${marca.nombre})`);
+  avisar();
+  return c.json({ ok: true });
+});
 avisos.add(avisar); // el avance de un proceso también, con la misma pausa: ffmpeg escribe muchas líneas por segundo
 app.get("/api/eventos", (c) =>
   streamSSE(c, async (s) => {
@@ -535,6 +596,14 @@ app.use("/*", async (c, next) => {
 app.use("/*", serveStatic({ root: web }));
 app.get("/*", serveStatic({ path: join(web, "index.html") }));
 
+try {
+  const ultimo = recientes()[0];
+  if (!positionals[0] && !ultimo) throw new Error("Uso: bun run mesa <carpeta-del-video> --marca <marca de marcas.json>");
+  abrirProyecto(positionals[0] ?? ultimo.carpeta, values.marca ?? (positionals[0] ? undefined : ultimo.marca));
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(2);
+}
 Bun.serve({ hostname: "127.0.0.1", port: PUERTO, fetch: app.fetch, idleTimeout: 0 });
 const url = `http://127.0.0.1:${DEV ? 5199 : PUERTO}/`;
 console.log(`ionCM Mesa · ${basename(raiz)} (${marca.nombre}) → ${url}`);

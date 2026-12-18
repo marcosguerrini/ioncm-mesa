@@ -6,6 +6,8 @@ import { Audio, ESTADO, Tomas, Transcripcion } from "./Pasos";
 import { Color } from "./Color";
 import { HyperFrames } from "./HyperFrames";
 import { Atajos } from "./Atajos";
+import { Proyectos } from "./Proyectos";
+import { ChevronDown } from "lucide-react";
 import { reloj } from "./api";
 
 const PANTALLA = { tomas: Tomas, audio: Audio, transcripcion: Transcripcion, cortes: Cortes, color: Color, hyperframes: HyperFrames };
@@ -23,6 +25,7 @@ export function App() {
   const [actualizado, setActualizado] = useState<Date>();
   const [actual, setActual] = useState(() => location.hash.slice(1) || "tomas");
   const [ayuda, setAyuda] = useState(false);
+  const [cambiando, setCambiando] = useState(false);
 
   const ultimo = useRef(0);
   const cargar = useCallback(async () => {
@@ -88,7 +91,8 @@ export function App() {
   const Pantalla = PANTALLA[paso.id as keyof typeof PANTALLA] ?? Hoja;
   return (
     <div className="flex h-screen min-w-[1180px] flex-col overflow-hidden">
-      <Encabezado proyecto={proyecto} vivo={vivo} actualizado={actualizado} ayuda={() => setAyuda(true)} />
+      <Encabezado proyecto={proyecto} vivo={vivo} actualizado={actualizado} ayuda={() => setAyuda(true)} proyectos={() => setCambiando(true)} />
+      <Proyectos proyecto={proyecto} abierto={cambiando} cerrar={() => setCambiando(false)} />
       <Atajos paso={paso.id} abierto={ayuda} cerrar={() => setAyuda(false)} />
       {proyecto.error && (
         <p role="alert" className="border-b border-lapiz/40 bg-lapiz-tinta px-6 py-2.5 text-sm text-papel">
@@ -126,13 +130,17 @@ function usarTitulo(proyecto?: Proyecto) {
   document.title = p?.estado === "corriendo" ? `${p.etapas[p.etapa]}… ${reloj((Date.now() - p.desde) / 1000).slice(0, -3)} · ${base}` : aviso ? `${aviso} · ${base}` : base;
 }
 
-function Encabezado({ proyecto, vivo, actualizado, ayuda }: { proyecto: Proyecto; vivo: boolean; actualizado?: Date; ayuda: () => void }) {
+function Encabezado({ proyecto, vivo, actualizado, ayuda, proyectos }: { proyecto: Proyecto; vivo: boolean; actualizado?: Date; ayuda: () => void; proyectos: () => void }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-5 border-b border-raya px-6">
       <b className="text-[15px] font-bold tracking-[0.01em]">ionCM Mesa</b>
       <span className="h-4 w-px bg-raya-fuerte" />
-      <span className="truncate font-semibold" title={proyecto.carpeta}>{proyecto.nombre}</span>
-      <span className="text-gris">{proyecto.marca}</span>
+      <button onClick={proyectos} title={`${proyecto.carpeta}\nCambiar de proyecto`} aria-haspopup="dialog" aria-label={`Cambiar de proyecto (abierto: ${proyecto.nombre}, ${proyecto.marca})`}
+        className="-mx-2 flex min-w-0 items-center gap-2 rounded-[3px] px-2 py-1 hover:bg-cuadro">
+        <span className="truncate font-semibold">{proyecto.nombre}</span>
+        <span className="text-gris">{proyecto.marca}</span>
+        <ChevronDown size={14} className="shrink-0 text-gris" />
+      </button>
       <span className="ml-auto flex items-center gap-2 text-[13px] text-gris" aria-live="polite">
         <span className={`size-2 rounded-full ${vivo ? "bg-papel" : "bg-tenue"}`} />
         {vivo ? "En vivo con trabajo/" : "Reconectando…"}
